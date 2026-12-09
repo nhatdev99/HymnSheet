@@ -11,6 +11,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@expo-google-fonts/be-vietnam-pro": "^0.4.1",
+    "@expo-google-fonts/lora": "^0.4.2",
     "@react-native-async-storage/async-storage": "2.2.0",
     "expo": "~58.1.2",
     "expo-font": "~58.0.12",
@@ -21,7 +23,7 @@
     "react-native-web": "^0.21.4"
   },
   "devDependencies": {
-    "typescript": "~6.0.3",
-    "@types/react": "~19.3.0"
+    "@types/react": "~19.3.0",
+    "typescript": "~6.0.3"
   }
 }

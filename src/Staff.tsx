@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { DURATIONS, Entry, HIGHEST_PITCH, Meter, pitchName } from './score';
+import { palette } from './theme';
 
 const STAFF_TOP = 35;
 const STEP = 6;
@@ -12,8 +13,8 @@ type Props = {
   entries: Entry[];
   meter: Meter;
   selectedEntry: number | null;
-  onAdd: (pitch: number) => void;
-  onSelect: (index: number) => void;
+  onAdd?: (pitch: number) => void;
+  onSelect?: (index: number) => void;
 };
 
 export function Staff({ entries, meter, selectedEntry, onAdd, onSelect }: Props) {
@@ -32,7 +33,7 @@ export function Staff({ entries, meter, selectedEntry, onAdd, onSelect }: Props)
         <Text style={styles.clef}>{'\uE050'}</Text>
         <Text style={styles.meter}>{meter}{'\n'}4</Text>
       </View>
-      <Pressable
+      {onAdd && <Pressable
         accessible={false}
         testID="staff-entry-area"
         style={StyleSheet.absoluteFill}
@@ -45,7 +46,7 @@ export function Staff({ entries, meter, selectedEntry, onAdd, onSelect }: Props)
           const pitch = Math.round(10 - (y - STAFF_TOP) / STEP);
           onAdd(Math.min(HIGHEST_PITCH, Math.max(0, pitch)));
         }}
-      />
+      />}
       {width > 0 && entries.map((entry, index) => {
         const x = FIRST_NOTE + noteArea * elapsed / (meter * 4);
         elapsed += entry.duration;
@@ -56,10 +57,12 @@ export function Staff({ entries, meter, selectedEntry, onAdd, onSelect }: Props)
         return (
           <Pressable
             key={index}
-            accessibilityRole="button"
+            disabled={!onSelect}
+            accessible={!!onSelect}
+            accessibilityRole={onSelect ? 'button' : undefined}
             accessibilityLabel={`${entry.pitch === null ? 'Dấu lặng' : pitchName(entry.pitch)} ${duration?.name}`}
             accessibilityState={{ selected: active }}
-            onPress={() => onSelect(index)}
+            onPress={() => onSelect?.(index)}
             style={[styles.symbol, { left: x - 9, top: y - 36 }, active && styles.selected]}
           >
             {entry.pitch === null ? (
@@ -82,7 +85,7 @@ export function Staff({ entries, meter, selectedEntry, onAdd, onSelect }: Props)
   );
 }
 
-const ink = '#18322b';
+const { ink, paper, accentSoft } = palette;
 const styles = StyleSheet.create({
   staff: { height: HEIGHT, position: 'relative' },
   line: { position: 'absolute', left: 0, right: 0, height: 1, backgroundColor: '#657973' },
@@ -90,11 +93,11 @@ const styles = StyleSheet.create({
   clef: { position: 'absolute', left: 7, top: 31, color: ink, fontFamily: 'Bravura', fontSize: 46, lineHeight: 78, includeFontPadding: false },
   meter: { position: 'absolute', left: 40, top: 34, color: ink, fontSize: 21, lineHeight: 24, fontWeight: '800', textAlign: 'center' },
   symbol: { position: 'absolute', width: 18, height: 72, borderRadius: 6 },
-  selected: { backgroundColor: '#bce4d5' },
+  selected: { backgroundColor: accentSoft },
   rest: { position: 'absolute', color: ink, width: 18, top: 14, textAlign: 'center', fontSize: 38, lineHeight: 48, fontFamily: 'Bravura', includeFontPadding: false },
   ledger: { position: 'absolute', left: 0, right: 0, top: 36, height: 1, backgroundColor: ink },
   head: { position: 'absolute', left: 3, top: 32, width: 12, height: 9, borderRadius: 6, backgroundColor: ink, transform: [{ rotate: '-18deg' }] },
-  hollow: { backgroundColor: '#fffdf7', borderColor: ink, borderWidth: 2 },
+  hollow: { backgroundColor: paper, borderColor: ink, borderWidth: 2 },
   stem: { position: 'absolute', width: 1.5, height: 30, backgroundColor: ink },
   stemUp: { top: 7, right: 3 },
   stemDown: { top: 36, left: 3 },
