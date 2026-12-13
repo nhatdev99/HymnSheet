@@ -2,18 +2,36 @@
   "expo": {
     "name": "HymnSheet",
     "slug": "hymnsheet",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true
+      "bundleIdentifier": "com.nhatdev99.hymnsheet",
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "HymnSheet cần quyền máy ảnh để chụp ảnh bản nhạc và chuyển thành sheet nhạc chỉnh sửa được.",
+        "NSPhotoLibraryUsageDescription": "HymnSheet cần quyền thư viện ảnh để chọn ảnh bản nhạc cần quét."
+      }
     },
-    "android": {},
+    "android": {
+      "package": "com.nhatdev99.hymnsheet",
+      "permissions": [
+        "android.permission.CAMERA"
+      ]
+    },
     "web": {
       "bundler": "metro"
     },
     "plugins": [
-      "expo-font"
+      "expo-font",
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "HymnSheet cần quyền máy ảnh để chụp ảnh bản nhạc.",
+          "photosPermission": "HymnSheet cần quyền thư viện ảnh để chọn ảnh bản nhạc."
+        }
+      ],
+      "expo-document-picker"
     ]
   }
 }

@@ -1,0 +1,242 @@
+import {
+  keyTonic,
+  LETTERS,
+  LETTER_SEMITONES,
+  MAX_RENDER_STEP,
+  midiToPitch,
+  MIN_RENDER_STEP,
+  mod,
+  naturalMidiForStep,
+  pitchToMidi,
+  preferredFifthsForPitchClass,
+  scoreOutOfRangeStats,
+} from './theory';
+import type { Accidental, KeySignature, Pitch, Score } from './types';
+
+const SHARP_PC_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const;
+const FLAT_PC_NAMES = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'] as const;
+
+export type TransposeResult = {
+  score: Score;
+  semitones: number;
+  notesChanged: number;
+  chordsChanged: number;
+  outOfRangeLow: number;
+  outOfRangeHigh: number;
+};
+
+function noteNameToPitchClass(letter: string, acc: string): number | null {
+  const idx = LETTERS.indexOf(letter.toUpperCase() as (typeof LETTERS)[number]);
+  if (idx === -1) return null;
+  const alter = acc === '#' || acc === '♯' ? 1 : acc === 'b' || acc === '♭' ? -1 : 0;
+  return mod(LETTER_SEMITONES[idx] + alter, 12);
+}
+
+function pitchClassToChordRoot(pc: number, preferFlats: boolean): string {
+  const idx = mod(pc, 12);
+  return preferFlats ? FLAT_PC_NAMES[idx] : SHARP_PC_NAMES[idx];
+}
+
+/**
+ * Normalizes a user-typed or scanned chord symbol into clean international format, e.g. "g/b" -> "G/B".
+ */
+export function normalizeChordSymbol(raw: string): string | undefined {
+  const trimmed = raw.trim().replace(/\s+/g, '').replace(/♯/g, '#').replace(/♭/g, 'b');
+  if (!trimmed) return undefined;
+  const match = /^([A-Ga-g])([#b]?)(.*?)(?:\/([A-Ga-g])([#b]?))?$/.exec(trimmed);
+  if (!match) return trimmed;
+  const [, rootLetter, rootAcc, quality, bassLetter, bassAcc] = match;
+  const root = `${rootLetter.toUpperCase()}${rootAcc}`;
+  const bass = bassLetter ? `/${bassLetter.toUpperCase()}${bassAcc ?? ''}` : '';
+  return `${root}${quality}${bass}`;
+}
+
+/**
+ * Transposes an international chord symbol (including slash bass, e.g. "G/B", "Dm7", "F#m/C#") by semitones.
+ */
+export function transposeChordSymbol(chord: string, semitones: number, preferFlats: boolean): string {
+  const normalized = normalizeChordSymbol(chord);
+  if (!normalized || semitones === 0) return normalized ?? chord;
+
+  const match = /^([A-G])([#b]?)(.*?)(?:\/([A-G])([#b]?))?$/.exec(normalized);
+  if (!match) return normalized;
+
+  const [, rootLetter, rootAcc, quality, bassLetter, bassAcc] = match;
+  const rootPc = noteNameToPitchClass(rootLetter, rootAcc);
+  if (rootPc === null) return normalized;
+
+  const nextRoot = pitchClassToChordRoot(rootPc + semitones, preferFlats);
+  let nextBass = '';
+  if (bassLetter) {
+    const bassPc = noteNameToPitchClass(bassLetter, bassAcc ?? '');
+    if (bassPc !== null) {
+      nextBass = `/${pitchClassToChordRoot(bassPc + semitones, preferFlats)}`;
+    }
+  }
+  return `${nextRoot}${quality}${nextBass}`;
+}
+
+function computeDiatonicDelta(oldKey: KeySignature, newKey: KeySignature, semitones: number): number {
+  const oldTonic = keyTonic(oldKey);
+  const newTonic = keyTonic(newKey);
+  const oldMidi = pitchToMidi({ step: oldTonic.letter, alter: oldTonic.alter });
+  const targetMidi = oldMidi + semitones;
+
+  // Search nearest octave where newTonic matches targetMidi
+  for (let oct = -2; oct <= 2; oct++) {
+    const candidateStep = newTonic.letter + oct * 7;
+    if (pitchToMidi({ step: candidateStep, alter: newTonic.alter }) === targetMidi) {
+      return candidateStep - oldTonic.letter;
+    }
+  }
+  // Fallback (should not happen for valid keys)
+  return Math.round((semitones * 7) / 12);
+}
+
+function clampPitchToRenderable(pitch: Pitch, preferFlats: boolean): Pitch {
+  if (pitch.step >= MIN_RENDER_STEP && pitch.step <= MAX_RENDER_STEP) {
+    return pitch;
+  }
+  let midi = pitchToMidi(pitch);
+  const minMidi = naturalMidiForStep(MIN_RENDER_STEP);
+  const maxMidi = naturalMidiForStep(MAX_RENDER_STEP);
+  while (midi < minMidi) midi += 12;
+  while (midi > maxMidi) midi -= 12;
+  return midiToPitch(midi, preferFlats);
+}
+
+/**
+ * Transposes an entire score (key signature, all pitches with proper spelling, and all chord symbols)
+ * by a number of semitones. Lyrics, rhythms, ties, and sections are preserved intact.
+ */
+export function transposeScore(score: Score, semitones: number, targetKeyOverride?: KeySignature): TransposeResult {
+  if (semitones === 0 && !targetKeyOverride) {
+    const stats = scoreOutOfRangeStats(score.measures);
+    return {
+      score,
+      semitones: 0,
+      notesChanged: 0,
+      chordsChanged: 0,
+      outOfRangeLow: stats.lowCount,
+      outOfRangeHigh: stats.highCount,
+    };
+  }
+
+  const oldTonic = keyTonic(score.key);
+  const nextPc = mod(oldTonic.pc + semitones, 12);
+  const nextKey: KeySignature = targetKeyOverride ?? {
+    fifths: preferredFifthsForPitchClass(nextPc, score.key.mode),
+    mode: score.key.mode,
+  };
+  const preferFlats = nextKey.fifths < 0;
+  const dStep = computeDiatonicDelta(score.key, nextKey, semitones);
+
+  let notesChanged = 0;
+  let chordsChanged = 0;
+
+  const measures = score.measures.map(measure => ({
+    ...measure,
+    entries: measure.entries.map(entry => {
+      let nextPitch = entry.pitch;
+      if (entry.pitch) {
+        const targetMidi = pitchToMidi(entry.pitch) + semitones;
+        const candidateStep = entry.pitch.step + dStep;
+        const neededAlter = targetMidi - naturalMidiForStep(candidateStep);
+
+        if (neededAlter === -1 || neededAlter === 0 || neededAlter === 1) {
+          nextPitch = { step: candidateStep, alter: neededAlter as Accidental };
+        } else {
+          // Respell chromatic tones that would otherwise require a double accidental
+          nextPitch = midiToPitch(targetMidi, preferFlats);
+        }
+        nextPitch = clampPitchToRenderable(nextPitch, preferFlats);
+        notesChanged++;
+      }
+
+      let nextChord = entry.chord;
+      if (entry.chord) {
+        nextChord = transposeChordSymbol(entry.chord, semitones, preferFlats);
+        chordsChanged++;
+      }
+
+      return {
+        ...entry,
+        pitch: nextPitch,
+        chord: nextChord,
+      };
+    }),
+  }));
+
+  const stats = scoreOutOfRangeStats(measures);
+  return {
+    score: {
+      ...score,
+      key: nextKey,
+      measures,
+      updatedAt: Date.now(),
+    },
+    semitones,
+    notesChanged,
+    chordsChanged,
+    outOfRangeLow: stats.lowCount,
+    outOfRangeHigh: stats.highCount,
+  };
+}
+
+/**
+ * Transposes the score to a specific target key using the shortest semitone distance (-6..+6).
+ */
+export function transposeScoreToKey(score: Score, targetKey: KeySignature): TransposeResult {
+  const oldTonic = keyTonic(score.key);
+  const newTonic = keyTonic(targetKey);
+  let diff = mod(newTonic.pc - oldTonic.pc, 12);
+  if (diff > 6) diff -= 12;
+  return transposeScore(score, diff, targetKey);
+}
+
+/**
+ * Shifts every note in the score by +/-1 octave (+/-7 diatonic steps) while keeping key, chords, and lyrics unchanged.
+ */
+export function shiftScoreOctave(score: Score, direction: -1 | 1): TransposeResult {
+  const stepDelta = direction * 7;
+  const preferFlats = score.key.fifths < 0;
+  let notesChanged = 0;
+
+  const measures = score.measures.map(measure => ({
+    ...measure,
+    entries: measure.entries.map(entry => {
+      if (!entry.pitch) return entry;
+      notesChanged++;
+      const shifted: Pitch = clampPitchToRenderable(
+        { step: entry.pitch.step + stepDelta, alter: entry.pitch.alter },
+        preferFlats,
+      );
+      return { ...entry, pitch: shifted };
+    }),
+  }));
+
+  const stats = scoreOutOfRangeStats(measures);
+  return {
+    score: {
+      ...score,
+      measures,
+      updatedAt: Date.now(),
+    },
+    semitones: direction * 12,
+    notesChanged,
+    chordsChanged: 0,
+    outOfRangeLow: stats.lowCount,
+    outOfRangeHigh: stats.highCount,
+  };
+}
+
+/**
+ * Changes only the key signature metadata without shifting existing notes or chords.
+ */
+export function changeKeyOnly(score: Score, newKey: KeySignature): Score {
+  return {
+    ...score,
+    key: newKey,
+    updatedAt: Date.now(),
+  };
+}

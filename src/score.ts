@@ -1,63 +1,197 @@
-export const DURATIONS = [
-  { ticks: 16, name: 'Tròn', rest: '\uE4E3' },
-  { ticks: 8, name: 'Trắng', rest: '\uE4E4' },
-  { ticks: 4, name: 'Đen', rest: '\uE4E5' },
-  { ticks: 2, name: 'Móc đơn', rest: '\uE4E6' },
-] as const;
+import {
+  canDotDuration,
+  fitsMeasure,
+  MAX_RENDER_STEP,
+  MAX_VERSES,
+  MIN_RENDER_STEP,
+} from './music/theory';
+import { DURATIONS, METERS } from './music/types';
+import type {
+  Accidental,
+  BaseDuration,
+  Entry,
+  KeySignature,
+  Measure,
+  Meter,
+  Pitch,
+  Score,
+} from './music/types';
 
-export type Duration = typeof DURATIONS[number]['ticks'];
-export type Meter = 3 | 4;
-export type Entry = { pitch: number | null; duration: Duration };
-export type Score = { id: string; title: string; meter: Meter; measures: Entry[][] };
+export * from './music/types';
+export * from './music/theory';
+export * from './music/transpose';
+export * from './music/chords';
 
-export const LOWEST_PITCH = 0;
-export const HIGHEST_PITCH = 12;
-const PITCH_NAMES = ['Đô', 'Rê', 'Mi', 'Fa', 'Sol', 'La', 'Si'];
-
-export function pitchName(pitch: number) {
-  return PITCH_NAMES[pitch % 7] + (4 + Math.floor(pitch / 7));
-}
-
-export function measureLength(entries: Entry[]) {
-  return entries.reduce((total, entry) => total + entry.duration, 0);
-}
-
-export function fitsMeasure(entries: Entry[], meter: Meter) {
-  return measureLength(entries) <= meter * 4;
-}
-
-export function createScore(): Score {
+export function createScore(overrides?: Partial<Omit<Score, 'version' | 'id'>>): Score {
   return {
+    version: 2,
     id: Date.now().toString(36) + Math.random().toString(36).slice(2),
     title: 'Bản nhạc mới',
-    meter: 4,
-    measures: [[]],
+    meter: '4/4',
+    key: { fifths: 0, mode: 'major' },
+    pickup: false,
+    verseCount: 1,
+    measures: [{ entries: [] }],
+    updatedAt: Date.now(),
+    ...overrides,
   };
 }
 
+export function duplicateScore(source: Score): Score {
+  return {
+    ...JSON.parse(JSON.stringify(source)),
+    id: Date.now().toString(36) + Math.random().toString(36).slice(2),
+    title: `${source.title.trim() || 'Bản nhạc chưa đặt tên'} (Bản sao)`,
+    updatedAt: Date.now(),
+  };
+}
+
+/**
+ * Reads persisted score library JSON from AsyncStorage.
+ * Transparently migrates legacy v1 scores ({ meter: 3|4, measures: Entry[][] with numeric pitch }) to v2.
+ */
 export function readScores(value: string | null): Score[] {
   if (value === null) return [];
   const parsed: unknown = JSON.parse(value);
-  if (!Array.isArray(parsed) || !parsed.every(validScore)) {
+  if (!Array.isArray(parsed)) {
     throw new Error('Invalid score library');
   }
-  return parsed;
+  const migrated: Score[] = [];
+  for (const item of parsed) {
+    const score = coerceScore(item);
+    if (!score) {
+      throw new Error('Invalid score entry in library');
+    }
+    migrated.push(score);
+  }
+  return migrated;
 }
 
-function validScore(value: unknown): value is Score {
+export function coerceScore(value: unknown): Score | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+
+  // Version 2 format
+  if (raw.version === 2) {
+    if (!validScoreV2(raw)) return null;
+    return raw;
+  }
+
+  // Legacy version 1 migration
+  if (
+    typeof raw.id === 'string' &&
+    typeof raw.title === 'string' &&
+    (raw.meter === 3 || raw.meter === 4) &&
+    Array.isArray(raw.measures) &&
+    raw.measures.length > 0
+  ) {
+    const meter: Meter = raw.meter === 3 ? '3/4' : '4/4';
+    const measures: Measure[] = [];
+    for (const rawMeasure of raw.measures) {
+      if (!Array.isArray(rawMeasure)) return null;
+      const entries: Entry[] = [];
+      for (const rawEntry of rawMeasure) {
+        if (!rawEntry || typeof rawEntry !== 'object') return null;
+        const { pitch, duration } = rawEntry as { pitch?: unknown; duration?: unknown };
+        if (!isValidBaseDuration(duration)) return null;
+        let nextPitch: Pitch | null = null;
+        if (pitch !== null) {
+          if (typeof pitch !== 'number' || !Number.isInteger(pitch) || pitch < MIN_RENDER_STEP || pitch > MAX_RENDER_STEP) {
+            return null;
+          }
+          nextPitch = { step: pitch, alter: 0 };
+        }
+        entries.push({ pitch: nextPitch, duration });
+      }
+      if (!fitsMeasure(entries, meter)) return null;
+      measures.push({ entries });
+    }
+    return {
+      version: 2,
+      id: raw.id,
+      title: raw.title,
+      meter,
+      key: { fifths: 0, mode: 'major' },
+      pickup: false,
+      verseCount: 1,
+      measures,
+      updatedAt: Date.now(),
+    };
+  }
+
+  return null;
+}
+
+function isValidBaseDuration(value: unknown): value is BaseDuration {
+  return DURATIONS.some(item => item.ticks === value);
+}
+
+function validPitch(value: unknown): value is Pitch {
   if (!value || typeof value !== 'object') return false;
-  const { id, title, meter, measures } = value as Partial<Score>;
-  return typeof id === 'string' && typeof title === 'string'
-    && (meter === 3 || meter === 4)
-    && Array.isArray(measures) && measures.length > 0
-    && measures.every(entries => Array.isArray(entries)
-      && entries.every(validEntry) && fitsMeasure(entries, meter));
+  const { step, alter } = value as Partial<Pitch>;
+  return (
+    typeof step === 'number' &&
+    Number.isInteger(step) &&
+    step >= MIN_RENDER_STEP &&
+    step <= MAX_RENDER_STEP &&
+    (alter === -1 || alter === 0 || alter === 1)
+  );
+}
+
+function validKeySignature(value: unknown): value is KeySignature {
+  if (!value || typeof value !== 'object') return false;
+  const { fifths, mode } = value as Partial<KeySignature>;
+  return (
+    typeof fifths === 'number' &&
+    Number.isInteger(fifths) &&
+    fifths >= -7 &&
+    fifths <= 7 &&
+    (mode === 'major' || mode === 'minor')
+  );
 }
 
 function validEntry(entry: unknown): entry is Entry {
   if (!entry || typeof entry !== 'object') return false;
-  const { pitch, duration } = entry as Partial<Entry>;
-  return DURATIONS.some(item => item.ticks === duration)
-    && (pitch === null || (typeof pitch === 'number' && Number.isInteger(pitch)
-      && pitch >= LOWEST_PITCH && pitch <= HIGHEST_PITCH));
+  const { pitch, duration, dotted, tieToNext, lyrics, chord } = entry as Partial<Entry>;
+  if (!isValidBaseDuration(duration)) return false;
+  if (pitch !== null && !validPitch(pitch)) return false;
+  if (dotted !== undefined && (typeof dotted !== 'boolean' || (dotted && !canDotDuration(duration)))) return false;
+  if (tieToNext !== undefined && typeof tieToNext !== 'boolean') return false;
+  if (lyrics !== undefined && (!Array.isArray(lyrics) || !lyrics.every(item => typeof item === 'string'))) return false;
+  if (chord !== undefined && typeof chord !== 'string') return false;
+  return true;
+}
+
+function validMeasure(measure: unknown, meter: Meter): measure is Measure {
+  if (!measure || typeof measure !== 'object') return false;
+  const { section, entries } = measure as Partial<Measure>;
+  if (section !== undefined && typeof section !== 'string') return false;
+  return Array.isArray(entries) && entries.every(validEntry) && fitsMeasure(entries, meter);
+}
+
+function validScoreV2(value: unknown): value is Score {
+  if (!value || typeof value !== 'object') return false;
+  const score = value as Partial<Score>;
+  return (
+    score.version === 2 &&
+    typeof score.id === 'string' &&
+    typeof score.title === 'string' &&
+    typeof score.meter === 'string' &&
+    METERS.includes(score.meter as Meter) &&
+    validKeySignature(score.key) &&
+    (score.pickup === undefined || typeof score.pickup === 'boolean') &&
+    typeof score.verseCount === 'number' &&
+    Number.isInteger(score.verseCount) &&
+    score.verseCount >= 1 &&
+    score.verseCount <= MAX_VERSES &&
+    Array.isArray(score.measures) &&
+    score.measures.length > 0 &&
+    score.measures.every(m => validMeasure(m, score.meter as Meter))
+  );
+}
+
+export function cleanAccidental(value: number): Accidental {
+  if (value > 0) return 1;
+  if (value < 0) return -1;
+  return 0;
 }

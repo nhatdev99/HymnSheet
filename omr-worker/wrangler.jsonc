@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hymnsheet-omr-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "ai": {
+    "binding": "AI"
+  },
+  "vars": {
+    "VISION_MODEL": "@cf/google/gemma-4-26b-a4b-it",
+    "ALLOWED_ORIGIN": "*",
+    "RATE_LIMIT_MAX_PER_HOUR": "20",
+    "MAX_IMAGE_BYTES": "6291456"
+  }
+}
