@@ -38,7 +38,7 @@ export function ScoreSheet({
   onAddNote,
 }: Props) {
   const { width } = useWindowDimensions();
-  const measuresPerRow = width >= 1040 ? 4 : width >= 680 ? 3 : 2;
+  const measuresPerRow = width >= 1040 ? 4 : width >= 680 ? 3 : width >= 520 ? 2 : 1;
 
   if (viewMode === 'focus' && !readOnly) {
     const measure = score.measures[activeMeasure];

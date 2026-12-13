@@ -6,6 +6,8 @@ import { useFonts } from 'expo-font';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StatusBar,
@@ -17,6 +19,7 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Button } from './components/Button';
 import { ChordPanel } from './components/ChordPanel';
+import { FixedFunctionBar, InspectorTab } from './components/FixedFunctionBar';
 import { LyricsPanel } from './components/LyricsPanel';
 import { NoteInspector } from './components/NoteInspector';
 import { ScanModal } from './components/ScanModal';
@@ -44,8 +47,6 @@ import { palette } from './theme';
 
 const STORAGE_KEY = 'hymnsheet:scores:v1';
 
-type InspectorTab = 'notes' | 'lyrics' | 'chords';
-
 export default function App() {
   return (
     <SafeAreaProvider>
@@ -58,6 +59,9 @@ export default function App() {
 }
 
 function Workspace() {
+  const { width } = useWindowDimensions();
+  const compactHeader = width < 520;
+
   const [fontReady, fontError] = useFonts({
     Bravura: require('../assets/Bravura.otf'),
     BeVietnamRegular: BeVietnamPro_400Regular,
@@ -69,7 +73,7 @@ function Workspace() {
   const [loadError, setLoadError] = useState(false);
   const [readAttempt, setReadAttempt] = useState(0);
   const [writeAttempt, setWriteAttempt] = useState(0);
-  const [saveStatus, setSaveStatus] = useState('Đã lưu trên thiết bị');
+  const [saveStatus, setSaveStatus] = useState('Đã lưu');
   const writeQueue = useRef(Promise.resolve());
   const loadedScores = useRef<Score[] | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -112,7 +116,7 @@ function Workspace() {
       .then(() => AsyncStorage.setItem(STORAGE_KEY, data))
       .then(
         () => {
-          if (active) setSaveStatus('Đã lưu trên thiết bị');
+          if (active) setSaveStatus('Đã lưu');
         },
         () => {
           if (active) setSaveStatus('Lưu thất bại');
@@ -163,18 +167,62 @@ function Workspace() {
   }
 
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scrollContent}>
-      <View style={styles.page}>
-        <View style={styles.header}>
+    <View style={styles.workspace}>
+      {/* Fixed Top Navigation Header */}
+      <View style={styles.fixedHeader} testID="fixed-header">
+        <View style={styles.headerInner}>
           <View style={styles.identity}>
-            <View style={styles.logo}>
-              <Text style={styles.logoText}>{'\uE1D7'}</Text>
-            </View>
-            <Text style={styles.brand}>HymnSheet</Text>
+            {score ? (
+              <Button
+                label={compactHeader ? '‹ Thư viện' : '‹ Thư viện'}
+                tone="ghost"
+                compact
+                onPress={() => setActiveId(null)}
+              />
+            ) : (
+              <>
+                <View style={styles.logo}>
+                  <Text style={styles.logoText}>{'\uE1D7'}</Text>
+                </View>
+                <Text style={styles.brand}>HymnSheet</Text>
+              </>
+            )}
+
+            {score && !compactHeader && (
+              <>
+                <View style={styles.logo}>
+                  <Text style={styles.logoText}>{'\uE1D7'}</Text>
+                </View>
+                <Text style={styles.brand}>HymnSheet</Text>
+              </>
+            )}
+
+            {scores && (score || saveStatus === 'Lưu thất bại') && (
+              <View style={styles.savePill}>
+                <View
+                  style={[
+                    styles.statusDot,
+                    saveStatus === 'Đang lưu…' && styles.statusPending,
+                    saveStatus === 'Lưu thất bại' && styles.statusError,
+                  ]}
+                />
+                <Text accessibilityLiveRegion="polite" style={styles.savePillText}>
+                  {saveStatus}
+                </Text>
+                {saveStatus === 'Lưu thất bại' && (
+                  <Button
+                    label="Thử lại"
+                    compact
+                    onPress={() => setWriteAttempt(attempt => attempt + 1)}
+                  />
+                )}
+              </View>
+            )}
           </View>
+
           <View style={styles.headerActions}>
             <Button
-              label="Quét tài liệu"
+              label={compactHeader ? 'Quét' : 'Quét tài liệu'}
               compact
               onPress={() => setScanOpen(true)}
             />
@@ -184,35 +232,13 @@ function Workspace() {
               compact
               onPress={() => setSettingsOpen(true)}
             />
-            {score && (
-              <Button label="‹ Thư viện" tone="ghost" compact onPress={() => setActiveId(null)} />
-            )}
           </View>
         </View>
+      </View>
 
-        {scores && (score || saveStatus === 'Lưu thất bại') && (
-          <View style={styles.statusBar}>
-            <View
-              style={[
-                styles.statusDot,
-                saveStatus === 'Đang lưu…' && styles.statusPending,
-                saveStatus === 'Lưu thất bại' && styles.statusError,
-              ]}
-            />
-            <Text accessibilityLiveRegion="polite" style={styles.meta}>
-              {saveStatus}
-            </Text>
-            {saveStatus === 'Lưu thất bại' && (
-              <Button
-                label="Thử lưu lại"
-                compact
-                onPress={() => setWriteAttempt(attempt => attempt + 1)}
-              />
-            )}
-          </View>
-        )}
-
-        {fontError || loadError ? (
+      {/* Main Content Area */}
+      {fontError || loadError ? (
+        <View style={styles.centerState}>
           <View style={styles.card}>
             <Text style={styles.message}>
               {fontError
@@ -223,26 +249,36 @@ function Workspace() {
               <Button label="Thử đọc lại" onPress={() => setReadAttempt(attempt => attempt + 1)} />
             )}
           </View>
-        ) : !fontReady || scores === null ? (
+        </View>
+      ) : !fontReady || scores === null ? (
+        <View style={styles.centerState}>
           <ActivityIndicator color={palette.accent} accessibilityLabel="Đang tải thư viện" />
-        ) : score ? (
-          <Editor
-            key={score.id}
-            score={score}
-            onChange={updateScore}
-            onOpenScan={() => setScanOpen(true)}
-          />
-        ) : (
-          <Library
-            scores={scores}
-            onAdd={addScore}
-            onScan={() => setScanOpen(true)}
-            onOpen={setActiveId}
-            onDuplicate={cloneScore}
-            onDelete={deleteScore}
-          />
-        )}
-      </View>
+        </View>
+      ) : score ? (
+        <Editor
+          key={score.id}
+          score={score}
+          onChange={updateScore}
+          onOpenScan={() => setScanOpen(true)}
+        />
+      ) : (
+        <ScrollView
+          style={styles.mainScroll}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={styles.scrollContent}
+        >
+          <View style={styles.page}>
+            <Library
+              scores={scores}
+              onAdd={addScore}
+              onScan={() => setScanOpen(true)}
+              onOpen={setActiveId}
+              onDuplicate={cloneScore}
+              onDelete={deleteScore}
+            />
+          </View>
+        </ScrollView>
+      )}
 
       <ScanModal
         visible={scanOpen}
@@ -263,7 +299,7 @@ function Workspace() {
         onSaved={setOmrSettings}
         onClose={() => setSettingsOpen(false)}
       />
-    </ScrollView>
+    </View>
   );
 }
 
@@ -336,10 +372,7 @@ function Library({
         ) : (
           <View style={styles.libraryList}>
             {scores.map(item => (
-              <View
-                key={item.id}
-                style={[styles.libraryItem, wide && styles.libraryItemWide]}
-              >
+              <View key={item.id} style={[styles.libraryItem, wide && styles.libraryItemWide]}>
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => onOpen(item.id)}
@@ -360,19 +393,8 @@ function Library({
                   </View>
                 </Pressable>
                 <View style={styles.libraryItemActions}>
-                  <Button
-                    label="Nhân bản"
-                    tone="ghost"
-                    compact
-                    onPress={() => onDuplicate(item)}
-                  />
-                  <Button
-                    label="Xóa"
-                    tone="ghost"
-                    danger
-                    compact
-                    onPress={() => onDelete(item.id)}
-                  />
+                  <Button label="Nhân bản" tone="ghost" compact onPress={() => onDuplicate(item)} />
+                  <Button label="Xóa" tone="ghost" danger compact onPress={() => onDelete(item.id)} />
                 </View>
               </View>
             ))}
@@ -397,6 +419,7 @@ function Editor({
 
   const [viewMode, setViewMode] = useState<SheetViewMode>('system');
   const [activeTab, setActiveTab] = useState<InspectorTab>('notes');
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [duration, setDuration] = useState<BaseDuration>(4);
   const [dotted, setDotted] = useState(false);
   const [accidental, setAccidental] = useState<Accidental>(0);
@@ -537,6 +560,14 @@ function Editor({
   function selectChordPosition(targetMeasureIdx: number, targetEntryIdx: number) {
     selectPosition(targetMeasureIdx, targetEntryIdx);
     setActiveTab('chords');
+    if (!wide) setDrawerOpen(true);
+  }
+
+  function handleChangeTab(tab: InspectorTab) {
+    setActiveTab(tab);
+    if (!wide && (tab === 'lyrics' || tab === 'chords')) {
+      setDrawerOpen(true);
+    }
   }
 
   function deleteEntry() {
@@ -603,178 +634,257 @@ function Editor({
     onChange({ ...score, pickup: !score.pickup, updatedAt: Date.now() });
   }
 
-  return (
+  const inspectorBody = (
     <>
-      <View style={[styles.editorHeading, wide && styles.editorHeadingWide]}>
-        <View style={styles.titleField}>
-          <Text style={styles.label}>Tên bản nhạc</Text>
-          <TextInput
-            accessibilityLabel="Tên bản nhạc"
-            maxLength={100}
-            placeholder="Bản nhạc chưa đặt tên"
-            placeholderTextColor={palette.muted}
-            selectTextOnFocus
-            value={score.title}
-            onChangeText={title => onChange({ ...score, title, updatedAt: Date.now() })}
-            style={[styles.titleInput, wide && styles.titleInputWide]}
-          />
-        </View>
-        <View style={styles.settings}>
-          <Text style={styles.label}>Nhịp</Text>
-          {METERS.map(meter => (
-            <Button
-              key={meter}
-              label={meter}
-              compact
-              selected={score.meter === meter}
-              onPress={() => changeMeter(meter)}
-            />
-          ))}
-        </View>
-      </View>
+      {activeTab === 'notes' && (
+        <NoteInspector
+          selected={selected}
+          duration={duration}
+          dotted={dotted}
+          accidental={accidental}
+          keySignature={score.key}
+          measureIndex={safeMeasureIndex}
+          isPickup={Boolean(score.pickup)}
+          sectionLabel={activeMeasure?.section ?? ''}
+          onChooseDuration={chooseDuration}
+          onToggleDotted={toggleDotted}
+          onChooseAccidental={chooseAccidental}
+          onPutPitch={pitch => putEntryAtMeasure(safeMeasureIndex, pitch)}
+          onToggleTie={toggleTie}
+          onDeleteEntry={deleteEntry}
+          onDeselect={() => setEntryIndex(null)}
+          onTogglePickup={togglePickup}
+          onChangeSection={changeSection}
+        />
+      )}
 
-      <TransposeBar score={score} onChange={onChange} />
+      {activeTab === 'lyrics' && (
+        <LyricsPanel
+          score={score}
+          measureIndex={safeMeasureIndex}
+          entryIndex={entryIndex}
+          activeVerse={activeVerse}
+          onChangeActiveVerse={setActiveVerse}
+          onSelectPosition={selectPosition}
+          onChangeScore={onChange}
+        />
+      )}
 
-      <View style={[styles.editorColumns, wide && styles.editorColumnsWide]}>
-        <View style={[styles.scorePanel, wide && styles.scorePanelWide]}>
-          <View style={styles.panelHeader}>
-            <Text accessibilityRole="header" style={styles.editorSectionTitle}>
-              Khuông nhạc
-            </Text>
-            <View style={styles.panelHeaderActions}>
-              <Button
-                label={viewMode === 'system' ? 'Phóng to 1 ô' : 'Khuông nối tiếp'}
-                compact
-                selected={viewMode === 'focus'}
-                onPress={() => setViewMode(m => (m === 'system' ? 'focus' : 'system'))}
+      {activeTab === 'chords' && (
+        <ChordPanel
+          score={score}
+          measureIndex={safeMeasureIndex}
+          entryIndex={entryIndex}
+          onChangeScore={onChange}
+        />
+      )}
+    </>
+  );
+
+  const tabTitle =
+    activeTab === 'notes'
+      ? 'Chi tiết nốt nhạc & ô nhịp'
+      : activeTab === 'lyrics'
+        ? 'Viết lời bài hát'
+        : 'Gợi ý & chọn hợp âm';
+
+  return (
+    <KeyboardAvoidingView
+      style={styles.editorShell}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      {/* Scrollable Sheet Music Area */}
+      <ScrollView
+        style={styles.mainScroll}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.editorScrollContent}
+      >
+        <View style={styles.page}>
+          <View style={[styles.editorHeading, wide && styles.editorHeadingWide]}>
+            <View style={styles.titleField}>
+              <Text style={styles.label}>Tên bản nhạc</Text>
+              <TextInput
+                accessibilityLabel="Tên bản nhạc"
+                maxLength={100}
+                placeholder="Bản nhạc chưa đặt tên"
+                placeholderTextColor={palette.muted}
+                selectTextOnFocus
+                value={score.title}
+                onChangeText={title => onChange({ ...score, title, updatedAt: Date.now() })}
+                style={[styles.titleInput, wide && styles.titleInputWide]}
               />
-              <Button label="+ Quét nối trang" compact onPress={onOpenScan} />
-              <Button label="+ Ô nhịp" tone="primary" compact onPress={addMeasure} />
+            </View>
+            <View style={styles.settings}>
+              <Text style={styles.label}>Nhịp</Text>
+              {METERS.map(meter => (
+                <Button
+                  key={meter}
+                  label={meter}
+                  compact
+                  selected={score.meter === meter}
+                  onPress={() => changeMeter(meter)}
+                />
+              ))}
             </View>
           </View>
 
-          <ScoreSheet
-            score={score}
-            viewMode={viewMode}
-            activeMeasure={safeMeasureIndex}
-            selectedEntry={entryIndex}
-            activeVerse={activeTab === 'lyrics' ? activeVerse : undefined}
-            onSelectMeasure={selectMeasure}
-            onSelectEntry={selectPosition}
-            onSelectChord={selectChordPosition}
-            onAddNote={(mIdx, pitch) => putEntryAtMeasure(mIdx, pitch)}
-          />
+          <TransposeBar score={score} onChange={onChange} />
 
-          <View style={styles.measureStrip}>
-            <View style={styles.panelHeader}>
-              <Text style={styles.label}>
-                Ô {safeMeasureIndex + 1}/{score.measures.length}
-              </Text>
-              <View style={styles.panelHeaderActions}>
-                <Button
-                  label="‹ Trước"
-                  compact
-                  disabled={safeMeasureIndex === 0}
-                  onPress={() => selectMeasure(safeMeasureIndex - 1)}
-                />
-                <Button
-                  label="Sau ›"
-                  compact
-                  disabled={safeMeasureIndex >= score.measures.length - 1}
-                  onPress={() => selectMeasure(safeMeasureIndex + 1)}
-                />
-                <Button label="Nhân bản ô" compact onPress={duplicateActiveMeasure} />
+          <View style={[styles.editorColumns, wide && styles.editorColumnsWide]}>
+            <View style={[styles.scorePanel, wide && styles.scorePanelWide]}>
+              <View style={styles.panelHeader}>
+                <Text accessibilityRole="header" style={styles.editorSectionTitle}>
+                  Khuông nhạc
+                </Text>
+                <View style={styles.panelHeaderActions}>
+                  <Button
+                    label={viewMode === 'system' ? 'Phóng to 1 ô' : 'Khuông nối tiếp'}
+                    compact
+                    selected={viewMode === 'focus'}
+                    onPress={() => setViewMode(m => (m === 'system' ? 'focus' : 'system'))}
+                  />
+                  <Button label="+ Quét nối trang" compact onPress={onOpenScan} />
+                  <Button label="+ Ô nhịp" tone="primary" compact onPress={addMeasure} />
+                </View>
+              </View>
+
+              <ScoreSheet
+                score={score}
+                viewMode={viewMode}
+                activeMeasure={safeMeasureIndex}
+                selectedEntry={entryIndex}
+                activeVerse={activeTab === 'lyrics' ? activeVerse : undefined}
+                onSelectMeasure={selectMeasure}
+                onSelectEntry={selectPosition}
+                onSelectChord={selectChordPosition}
+                onAddNote={(mIdx, pitch) => putEntryAtMeasure(mIdx, pitch)}
+              />
+
+              {message ? (
+                <View accessibilityLiveRegion="polite" style={styles.feedback}>
+                  <Text style={styles.message}>{message}</Text>
+                </View>
+              ) : null}
+
+              <View style={styles.measureStrip}>
+                <View style={styles.panelHeader}>
+                  <Text style={styles.label}>
+                    Ô {safeMeasureIndex + 1}/{score.measures.length}
+                  </Text>
+                  <View style={styles.panelHeaderActions}>
+                    <Button
+                      label="‹ Trước"
+                      compact
+                      disabled={safeMeasureIndex === 0}
+                      onPress={() => selectMeasure(safeMeasureIndex - 1)}
+                    />
+                    <Button
+                      label="Sau ›"
+                      compact
+                      disabled={safeMeasureIndex >= score.measures.length - 1}
+                      onPress={() => selectMeasure(safeMeasureIndex + 1)}
+                    />
+                    <Button label="Nhân bản ô" compact onPress={duplicateActiveMeasure} />
+                    {score.measures.length > 1 && (
+                      <Button label="Xóa ô" danger compact onPress={deleteActiveMeasure} />
+                    )}
+                  </View>
+                </View>
                 {score.measures.length > 1 && (
-                  <Button label="Xóa ô" danger compact onPress={deleteActiveMeasure} />
+                  <View style={styles.measureTabs}>
+                    {score.measures.map((m, idx) => (
+                      <Button
+                        key={idx}
+                        label={m.section ? `${idx + 1}·${m.section}` : String(idx + 1)}
+                        accessibilityLabel={`Chọn ô nhịp ${idx + 1}`}
+                        selected={idx === safeMeasureIndex}
+                        compact
+                        onPress={() => selectMeasure(idx)}
+                      />
+                    ))}
+                  </View>
                 )}
               </View>
             </View>
-            {score.measures.length > 1 && (
-              <View style={styles.measureTabs}>
-                {score.measures.map((m, idx) => (
-                  <Button
-                    key={idx}
-                    label={m.section ? `${idx + 1}·${m.section}` : String(idx + 1)}
-                    accessibilityLabel={`Chọn ô nhịp ${idx + 1}`}
-                    selected={idx === safeMeasureIndex}
-                    compact
-                    onPress={() => selectMeasure(idx)}
-                  />
-                ))}
+
+            {/* Wide-screen side-by-side Inspector */}
+            {wide && (
+              <View style={[styles.card, styles.toolbarWide]}>
+                <View style={styles.tabRow}>
+                  {(
+                    [
+                      { id: 'notes' as InspectorTab, label: 'Nốt nhạc' },
+                      { id: 'lyrics' as InspectorTab, label: 'Lời bài hát' },
+                      { id: 'chords' as InspectorTab, label: 'Hợp âm' },
+                    ]
+                  ).map(tab => (
+                    <View key={tab.id} style={styles.tabItem}>
+                      <Button
+                        label={tab.label}
+                        selected={activeTab === tab.id}
+                        tone={activeTab === tab.id ? undefined : 'ghost'}
+                        compact
+                        onPress={() => setActiveTab(tab.id)}
+                      />
+                    </View>
+                  ))}
+                </View>
+                {inspectorBody}
               </View>
             )}
           </View>
         </View>
+      </ScrollView>
 
-        <View style={[styles.card, wide && styles.toolbarWide]}>
-          <View style={styles.tabRow}>
-            {(
-              [
-                { id: 'notes' as InspectorTab, label: 'Nốt nhạc' },
-                { id: 'lyrics' as InspectorTab, label: 'Lời bài hát' },
-                { id: 'chords' as InspectorTab, label: 'Hợp âm' },
-              ]
-            ).map(tab => (
-              <View key={tab.id} style={styles.tabItem}>
-                <Button
-                  label={tab.label}
-                  selected={activeTab === tab.id}
-                  tone={activeTab === tab.id ? undefined : 'ghost'}
-                  compact
-                  onPress={() => setActiveTab(tab.id)}
-                />
-              </View>
-            ))}
+      {/* Mobile / Narrow-screen Docked Expandable Inspector Tray */}
+      {!wide && drawerOpen && (
+        <View style={styles.mobileTray} testID="mobile-inspector-tray">
+          <View style={styles.mobileTrayHeader}>
+            <Text style={styles.mobileTrayTitle}>{tabTitle}</Text>
+            <Button
+              label="Thu gọn ▾"
+              tone="ghost"
+              compact
+              onPress={() => setDrawerOpen(false)}
+            />
           </View>
-
-          {activeTab === 'notes' && (
-            <NoteInspector
-              selected={selected}
-              duration={duration}
-              dotted={dotted}
-              accidental={accidental}
-              keySignature={score.key}
-              measureIndex={safeMeasureIndex}
-              isPickup={Boolean(score.pickup)}
-              sectionLabel={activeMeasure?.section ?? ''}
-              onChooseDuration={chooseDuration}
-              onToggleDotted={toggleDotted}
-              onChooseAccidental={chooseAccidental}
-              onPutPitch={pitch => putEntryAtMeasure(safeMeasureIndex, pitch)}
-              onToggleTie={toggleTie}
-              onDeleteEntry={deleteEntry}
-              onDeselect={() => setEntryIndex(null)}
-              onTogglePickup={togglePickup}
-              onChangeSection={changeSection}
-            />
-          )}
-
-          {activeTab === 'lyrics' && (
-            <LyricsPanel
-              score={score}
-              measureIndex={safeMeasureIndex}
-              entryIndex={entryIndex}
-              activeVerse={activeVerse}
-              onChangeActiveVerse={setActiveVerse}
-              onSelectPosition={selectPosition}
-              onChangeScore={onChange}
-            />
-          )}
-
-          {activeTab === 'chords' && (
-            <ChordPanel
-              score={score}
-              measureIndex={safeMeasureIndex}
-              entryIndex={entryIndex}
-              onChangeScore={onChange}
-            />
-          )}
-
-          <View accessibilityLiveRegion="polite" style={message ? styles.feedback : undefined}>
-            {message ? <Text style={styles.message}>{message}</Text> : null}
-          </View>
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={styles.mobileTrayScroll}
+          >
+            {inspectorBody}
+          </ScrollView>
         </View>
-      </View>
-    </>
+      )}
+
+      {/* Persistent Fixed Bottom Function Bar */}
+      <FixedFunctionBar
+        score={score}
+        wide={wide}
+        activeTab={activeTab}
+        viewMode={viewMode}
+        drawerOpen={drawerOpen}
+        measureIndex={safeMeasureIndex}
+        entryIndex={entryIndex}
+        selected={selected}
+        duration={duration}
+        dotted={dotted}
+        accidental={accidental}
+        activeVerse={activeVerse}
+        onChangeTab={handleChangeTab}
+        onToggleDrawer={() => setDrawerOpen(v => !v)}
+        onToggleViewMode={() => setViewMode(m => (m === 'system' ? 'focus' : 'system'))}
+        onChooseDuration={chooseDuration}
+        onToggleDotted={toggleDotted}
+        onChooseAccidental={chooseAccidental}
+        onPutRest={() => putEntryAtMeasure(safeMeasureIndex, null)}
+        onToggleTie={toggleTie}
+        onDeleteEntry={deleteEntry}
+        onAddMeasure={addMeasure}
+        onChangeActiveVerse={setActiveVerse}
+        onSelectPosition={selectPosition}
+        onChangeScore={onChange}
+      />
+    </KeyboardAvoidingView>
   );
 }
