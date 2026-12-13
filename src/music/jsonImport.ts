@@ -1,0 +1,357 @@
+import { coerceScore } from '../score';
+import {
+  canDotDuration,
+  entryTicks,
+  MAX_RENDER_STEP,
+  MAX_VERSES,
+  meterTicks,
+  MIN_RENDER_STEP,
+  parsePitchString,
+} from './theory';
+import { normalizeChordSymbol } from './transpose';
+import type {
+  Accidental,
+  BaseDuration,
+  Entry,
+  KeySignature,
+  Measure,
+  Meter,
+  Pitch,
+  ScanResult,
+  Score,
+} from './types';
+
+function freshId(): string {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2);
+}
+
+function parseDurationValue(raw: unknown): BaseDuration {
+  if (raw === 16 || raw === 8 || raw === 4 || raw === 2 || raw === 1) return raw;
+  const s = String(raw ?? '').toLowerCase().trim();
+  if (s === 'whole' || s === '1') return 16;
+  if (s === 'half' || s === '1/2') return 8;
+  if (s === 'quarter' || s === '1/4') return 4;
+  if (s === 'eighth' || s === '1/8') return 2;
+  if (s === 'sixteenth' || s === '1/16') return 1;
+  return 4;
+}
+
+function parsePitchValue(raw: unknown): { pitch: Pitch | null; clamped: boolean } {
+  if (raw === null || raw === undefined) return { pitch: null, clamped: false };
+
+  if (typeof raw === 'number' && Number.isInteger(raw)) {
+    let step = raw;
+    let clamped = false;
+    while (step < MIN_RENDER_STEP) {
+      step += 7;
+      clamped = true;
+    }
+    while (step > MAX_RENDER_STEP) {
+      step -= 7;
+      clamped = true;
+    }
+    return { pitch: { step, alter: 0 }, clamped };
+  }
+
+  if (typeof raw === 'object' && raw !== null) {
+    const obj = raw as { step?: unknown; alter?: unknown };
+    if (typeof obj.step === 'number' && Number.isInteger(obj.step)) {
+      let step = obj.step;
+      let clamped = false;
+      while (step < MIN_RENDER_STEP) {
+        step += 7;
+        clamped = true;
+      }
+      while (step > MAX_RENDER_STEP) {
+        step -= 7;
+        clamped = true;
+      }
+      const alter: Accidental = obj.alter === 1 ? 1 : obj.alter === -1 ? -1 : 0;
+      return { pitch: { step, alter }, clamped };
+    }
+  }
+
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.toLowerCase() === 'rest' || trimmed.toLowerCase() === 'r') {
+      return { pitch: null, clamped: false };
+    }
+    const parsed = parsePitchString(trimmed);
+    if (!parsed) return { pitch: null, clamped: false };
+    let step = parsed.step;
+    let clamped = false;
+    while (step < MIN_RENDER_STEP) {
+      step += 7;
+      clamped = true;
+    }
+    while (step > MAX_RENDER_STEP) {
+      step -= 7;
+      clamped = true;
+    }
+    return { pitch: { step, alter: parsed.alter }, clamped };
+  }
+
+  return { pitch: null, clamped: false };
+}
+
+function quantizeFitTicks(remaining: number): { duration: BaseDuration; dotted?: boolean } {
+  const table: readonly { ticks: number; duration: BaseDuration; dotted?: boolean }[] = [
+    { ticks: 16, duration: 16 },
+    { ticks: 12, duration: 8, dotted: true },
+    { ticks: 8, duration: 8 },
+    { ticks: 6, duration: 4, dotted: true },
+    { ticks: 4, duration: 4 },
+    { ticks: 3, duration: 2, dotted: true },
+    { ticks: 2, duration: 2 },
+    { ticks: 1, duration: 1 },
+  ];
+  for (const item of table) {
+    if (item.ticks <= remaining) {
+      return item.dotted ? { duration: item.duration, dotted: true } : { duration: item.duration };
+    }
+  }
+  return { duration: 1 };
+}
+
+/**
+ * Parses a HymnSheet JSON string into a strictly valid Score v2 + warnings.
+ * Supports:
+ * 1. Native Score v2 JSON (and legacy Score v1 JSON)
+ * 2. Wrapped `{ "score": { ... } }` or array `[ { ... } ]`
+ * 3. Human-friendly authoring JSON (`pitch: "G4" | "F#4" | "rest"`, `duration: "quarter" | "half"`, no `id`/`version` required)
+ */
+export function parseJsonToScore(jsonText: string, fallbackTitle = 'Bản nhạc nhập JSON'): ScanResult {
+  const warnings: string[] = [];
+  const trimmed = jsonText.trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+  if (!trimmed) {
+    throw new Error('Nội dung JSON đang trống.');
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : '';
+    throw new Error(`JSON không đúng cú pháp${detail ? `: ${detail}` : '.'}`);
+  }
+
+  // Unwrap array or { score } wrapper
+  let candidate: unknown = parsed;
+  if (Array.isArray(parsed)) {
+    if (parsed.length === 0) {
+      throw new Error('Mảng JSON không chứa bản nhạc nào.');
+    }
+    if (parsed.length > 1) {
+      warnings.push(`File JSON có ${parsed.length} bản nhạc, đã chọn nhập bản đầu tiên.`);
+    }
+    candidate = parsed[0];
+  } else if (
+    parsed &&
+    typeof parsed === 'object' &&
+    'score' in (parsed as Record<string, unknown>) &&
+    typeof (parsed as Record<string, unknown>).score === 'object'
+  ) {
+    const wrapper = parsed as { score: unknown; warnings?: unknown };
+    candidate = wrapper.score;
+    if (Array.isArray(wrapper.warnings)) {
+      for (const w of wrapper.warnings) {
+        if (typeof w === 'string' && w.trim()) warnings.push(w.trim());
+      }
+    }
+  }
+
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    throw new Error('JSON phải là một đối tượng bản nhạc hợp lệ ({ title, meter, key, measures }).');
+  }
+
+  // Fast path: already valid native v2 or legacy v1 score
+  const coerced = coerceScore(candidate);
+  if (coerced) {
+    return {
+      score: {
+        ...coerced,
+        id: freshId(),
+        updatedAt: Date.now(),
+      },
+      warnings,
+    };
+  }
+
+  // Friendly JSON path (string pitches like "G4"/"F#4"/"rest", string durations like "quarter", optional id/version)
+  const raw = candidate as Record<string, unknown>;
+  if (!Array.isArray(raw.measures) || raw.measures.length === 0) {
+    throw new Error('Thiếu mảng "measures" (phải có ít nhất 1 ô nhịp).');
+  }
+
+  const title =
+    typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim().slice(0, 100) : fallbackTitle;
+
+  const rawMeter = raw.meter === 3 ? '3/4' : raw.meter === 4 ? '4/4' : String(raw.meter ?? '4/4').trim();
+  const meter: Meter =
+    rawMeter === '2/4' || rawMeter === '3/4' || rawMeter === '4/4' || rawMeter === '6/8'
+      ? rawMeter
+      : '4/4';
+  if (raw.meter !== undefined && rawMeter !== meter) {
+    warnings.push(`Nhịp "${rawMeter}" chưa hỗ trợ, đã quy đổi sang ${meter}.`);
+  }
+
+  const rawKey = raw.key && typeof raw.key === 'object' ? (raw.key as Record<string, unknown>) : {};
+  const fifths =
+    typeof rawKey.fifths === 'number' && Number.isFinite(rawKey.fifths)
+      ? Math.max(-7, Math.min(7, Math.trunc(rawKey.fifths)))
+      : 0;
+  const mode: KeySignature['mode'] = rawKey.mode === 'minor' ? 'minor' : 'major';
+  const pickup = Boolean(raw.pickup);
+
+  let verseCount =
+    typeof raw.verseCount === 'number' && Number.isInteger(raw.verseCount)
+      ? Math.max(1, Math.min(MAX_VERSES, raw.verseCount))
+      : 1;
+
+  const capacity = meterTicks(meter);
+  let anyClamped = false;
+  const measures: Measure[] = [];
+
+  for (let mIdx = 0; mIdx < raw.measures.length; mIdx++) {
+    const rawMeasure = raw.measures[mIdx];
+    const mObj = Array.isArray(rawMeasure)
+      ? { entries: rawMeasure }
+      : rawMeasure && typeof rawMeasure === 'object'
+        ? (rawMeasure as Record<string, unknown>)
+        : {};
+
+    const section =
+      typeof mObj.section === 'string' && mObj.section.trim()
+        ? mObj.section.trim().slice(0, 24)
+        : undefined;
+    const rawEntries = Array.isArray(mObj.entries) ? mObj.entries : [];
+
+    const entries: Entry[] = [];
+    let used = 0;
+    let overflowed = false;
+
+    for (const rawEntry of rawEntries) {
+      if (!rawEntry || typeof rawEntry !== 'object') continue;
+      const eObj = rawEntry as Record<string, unknown>;
+      const { pitch, clamped } = parsePitchValue(eObj.pitch);
+      if (clamped) anyClamped = true;
+
+      const duration = parseDurationValue(eObj.duration);
+      const dotted = Boolean(eObj.dotted) && canDotDuration(duration);
+      const tieToNext = Boolean(eObj.tieToNext) && pitch !== null;
+      const chord = typeof eObj.chord === 'string' ? normalizeChordSymbol(eObj.chord) : undefined;
+
+      let lyrics: string[] | undefined;
+      if (pitch !== null) {
+        if (typeof eObj.lyric === 'string' && eObj.lyric.trim()) {
+          lyrics = [eObj.lyric.trim()];
+        } else if (Array.isArray(eObj.lyrics)) {
+          const cleaned = eObj.lyrics
+            .slice(0, MAX_VERSES)
+            .map(l => (typeof l === 'string' ? l.trim() : ''));
+          if (cleaned.some(Boolean)) {
+            lyrics = cleaned;
+            if (cleaned.length > verseCount) verseCount = cleaned.length;
+          }
+        }
+      }
+
+      const len = entryTicks({ duration, dotted });
+      if (used + len <= capacity) {
+        entries.push({
+          pitch,
+          duration,
+          ...(dotted ? { dotted: true } : {}),
+          ...(tieToNext ? { tieToNext: true } : {}),
+          ...(lyrics ? { lyrics } : {}),
+          ...(chord ? { chord } : {}),
+        });
+        used += len;
+      } else {
+        const remaining = capacity - used;
+        if (remaining >= 1) {
+          const fitted = quantizeFitTicks(remaining);
+          entries.push({
+            pitch,
+            duration: fitted.duration,
+            ...(fitted.dotted ? { dotted: true } : {}),
+            ...(lyrics ? { lyrics } : {}),
+            ...(chord ? { chord } : {}),
+          });
+          used += entryTicks(fitted);
+        }
+        overflowed = true;
+      }
+    }
+
+    if (overflowed) {
+      warnings.push(`Ô nhịp ${mIdx + 1} dư phách so với nhịp ${meter}, đã tự cân chỉnh vừa khung.`);
+    }
+
+    measures.push({
+      ...(section ? { section } : {}),
+      entries,
+    });
+  }
+
+  if (anyClamped) {
+    warnings.push('Một vài nốt vượt quãng khóa Sol đã được dịch quãng tám về vùng hiển thị.');
+  }
+
+  const score: Score = {
+    version: 2,
+    id: freshId(),
+    title,
+    meter,
+    key: { fifths, mode },
+    pickup,
+    verseCount,
+    measures,
+    updatedAt: Date.now(),
+  };
+
+  return { score, warnings };
+}
+
+/** Ready-to-import friendly sample JSON for testing and templating */
+export const SAMPLE_SCORE_JSON = JSON.stringify(
+  {
+    title: 'Khúc Ca Tạ Ơn',
+    meter: '4/4',
+    key: { fifths: 1, mode: 'major' },
+    pickup: false,
+    verseCount: 2,
+    measures: [
+      {
+        section: 'ĐK',
+        entries: [
+          { pitch: 'G4', duration: 'quarter', dotted: true, chord: 'G', lyrics: ['Chúa', 'Xin'] },
+          { pitch: 'A4', duration: 'eighth', lyrics: ['là', 'dâng'] },
+          { pitch: 'B4', duration: 'quarter', lyrics: ['ánh', 'lên'] },
+          { pitch: 'D5', duration: 'quarter', lyrics: ['sáng', 'Ngài'] },
+        ],
+      },
+      {
+        entries: [
+          { pitch: 'E5', duration: 'half', chord: 'Em', lyrics: ['dẫn', 'trọn'] },
+          { pitch: 'D5', duration: 'quarter', lyrics: ['đưa', 'niềm'] },
+          { pitch: 'B4', duration: 'quarter', lyrics: ['đời', 'tin'] },
+        ],
+      },
+      {
+        entries: [
+          { pitch: 'C5', duration: 'half', chord: 'C', lyrics: ['con', 'yêu'] },
+          { pitch: 'A4', duration: 'quarter', chord: 'D7/F#', lyrics: ['mãi', 'mến'] },
+          { pitch: 'F#4', duration: 'quarter', lyrics: ['không', 'thiết'] },
+        ],
+      },
+      {
+        entries: [
+          { pitch: 'G4', duration: 'whole', chord: 'G', lyrics: ['thôi.', 'tha.'] },
+        ],
+      },
+    ],
+  },
+  null,
+  2,
+);

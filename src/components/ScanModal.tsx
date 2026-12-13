@@ -13,6 +13,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { parseJsonToScore, SAMPLE_SCORE_JSON } from '../music/jsonImport';
 import { parseMusicXmlToScore } from '../music/musicxmlImport';
 import {
   keyLabel,
@@ -45,7 +46,7 @@ type Props = {
   onClose: () => void;
 };
 
-type Stage = 'pick' | 'pdf-pages' | 'scanning' | 'review';
+type Stage = 'pick' | 'paste-json' | 'pdf-pages' | 'scanning' | 'review';
 
 async function uriToBase64(uri: string): Promise<{ base64: string; mimeType: string }> {
   if (uri.startsWith('data:')) {
@@ -80,6 +81,7 @@ export function ScanModal({
   const [stage, setStage] = useState<Stage>('pick');
   const [progressText, setProgressText] = useState('');
   const [error, setError] = useState('');
+  const [jsonInput, setJsonInput] = useState('');
   const [pdfPages, setPdfPages] = useState<RenderedPdfPage[]>([]);
   const [pdfTitle, setPdfTitle] = useState('');
   const [result, setResult] = useState<ScanResult | null>(null);
@@ -93,6 +95,7 @@ export function ScanModal({
     setStage('pick');
     setProgressText('');
     setError('');
+    setJsonInput('');
     setPdfPages([]);
     setResult(null);
     onClose();
@@ -101,7 +104,7 @@ export function ScanModal({
   async function runCloudflareScan(imageBase64: string, mimeType: string, fileName?: string) {
     if (!workerUrl) {
       setError(
-        'Chưa có URL Cloudflare Worker. Hãy bấm “Cài đặt Worker” để cấu hình hoặc dùng nút “Nhập MusicXML (.xml)” offline.',
+        'Chưa có URL Cloudflare Worker. Hãy bấm “Cài đặt Worker” để cấu hình hoặc dùng nút nhập JSON / MusicXML offline.',
       );
       return;
     }
@@ -221,6 +224,39 @@ export function ScanModal({
     }
   }
 
+  async function handleImportJsonFile() {
+    setError('');
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: ['application/json', 'text/plain', '*/*'],
+        copyToCacheDirectory: true,
+      });
+      if (picked.canceled || !picked.assets[0]) return;
+      const asset = picked.assets[0];
+      setStage('scanning');
+      setProgressText('Đang đọc file JSON offline…');
+      const res = await fetch(asset.uri);
+      const rawText = await res.text();
+      const parsed = parseJsonToScore(rawText, asset.name.replace(/\.json$/i, ''));
+      setResult(parsed);
+      setStage('review');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không đọc được file JSON.');
+      setStage('pick');
+    }
+  }
+
+  function handleParsePastedJson() {
+    setError('');
+    try {
+      const parsed = parseJsonToScore(jsonInput);
+      setResult(parsed);
+      setStage('review');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Nội dung JSON không hợp lệ.');
+    }
+  }
+
   function updateDraft(patch: Partial<Score>) {
     if (!result) return;
     setResult({ ...result, score: { ...result.score, ...patch } });
@@ -233,10 +269,12 @@ export function ScanModal({
           <View style={styles.header}>
             <Text style={styles.title}>
               {stage === 'review'
-                ? 'Duyệt kết quả nhận diện'
-                : stage === 'pdf-pages'
-                  ? 'Chọn trang PDF để quét'
-                  : 'Quét & Nhập tài liệu nhạc'}
+                ? 'Duyệt kết quả nhập'
+                : stage === 'paste-json'
+                  ? 'Nhập bản nhạc từ JSON'
+                  : stage === 'pdf-pages'
+                    ? 'Chọn trang PDF để quét'
+                    : 'Quét & Nhập tài liệu nhạc'}
             </Text>
             <Button label="Đóng" tone="ghost" compact onPress={resetAndClose} />
           </View>
@@ -244,15 +282,15 @@ export function ScanModal({
           {stage === 'pick' && (
             <ScrollView contentContainerStyle={styles.body}>
               <Text style={styles.hint}>
-                Chụp hoặc chọn ảnh trang bản nhạc rõ nét, đủ sáng. Kết quả sẽ mở ở bước Duyệt để bạn
-                kiểm tra trước khi tạo bản mới hoặc nối vào bản nhạc đang soạn.
+                Quét ảnh bản nhạc bằng Cloudflare Workers AI, hoặc nhập trực tiếp từ file JSON /
+                MusicXML offline rồi xem trước trước khi lưu.
               </Text>
 
               <View style={styles.workerRow}>
                 <View style={styles.workerInfo}>
                   <Text style={styles.label}>Máy chủ quét (Cloudflare Workers AI)</Text>
                   <Text numberOfLines={1} style={styles.meta}>
-                    {workerUrl || 'Chưa cấu hình URL Worker (vẫn dùng được nhập MusicXML offline)'}
+                    {workerUrl || 'Chưa cấu hình URL Worker (vẫn dùng được nhập JSON / MusicXML offline)'}
                   </Text>
                 </View>
                 <Button label="Cài đặt Worker" compact onPress={onOpenSettings} />
@@ -274,9 +312,22 @@ export function ScanModal({
                 {SUPPORTS_PDF_RENDER && (
                   <Button label="Chọn file PDF (tách từng trang)" onPress={handlePickPdf} />
                 )}
+                <View style={styles.divider} />
+                <Text style={styles.label}>Nhập dữ liệu trực tiếp (Offline)</Text>
+                <Button
+                  label="Dán JSON trực tiếp (kèm JSON mẫu)"
+                  tone="gold"
+                  onPress={() => {
+                    setError('');
+                    setStage('paste-json');
+                  }}
+                />
+                <Button
+                  label="Nhập file JSON (.json · Offline)"
+                  onPress={handleImportJsonFile}
+                />
                 <Button
                   label="Nhập file MusicXML (.xml · Offline)"
-                  tone="gold"
                   onPress={handleImportMusicXml}
                 />
               </View>
@@ -286,6 +337,81 @@ export function ScanModal({
                   <Text style={styles.errorText}>{error}</Text>
                 </View>
               ) : null}
+            </ScrollView>
+          )}
+
+          {stage === 'paste-json' && (
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.body}>
+              <Text style={styles.hint}>
+                Dán JSON bản nhạc bên dưới (hỗ trợ cả dạng thân thiện như{' '}
+                <Text style={styles.mono}>pitch: &quot;G4&quot; | &quot;F#4&quot; | &quot;rest&quot;</Text>,{' '}
+                <Text style={styles.mono}>duration: &quot;quarter&quot;</Text> lẫn chuẩn{' '}
+                <Text style={styles.mono}>Score v2</Text>).
+              </Text>
+
+              <View style={styles.jsonToolbar}>
+                <Button
+                  label="Nạp JSON mẫu"
+                  compact
+                  onPress={() => {
+                    setJsonInput(SAMPLE_SCORE_JSON);
+                    setError('');
+                  }}
+                />
+                <Button
+                  label="Chọn file .json"
+                  compact
+                  onPress={handleImportJsonFile}
+                />
+                {jsonInput.length > 0 && (
+                  <Button
+                    label="Xóa trắng"
+                    tone="ghost"
+                    danger
+                    compact
+                    onPress={() => {
+                      setJsonInput('');
+                      setError('');
+                    }}
+                  />
+                )}
+              </View>
+
+              <TextInput
+                accessibilityLabel="Nội dung JSON bản nhạc"
+                value={jsonInput}
+                onChangeText={setJsonInput}
+                placeholder='{\n  "title": "Khúc Ca Tạ Ơn",\n  "meter": "4/4",\n  "key": { "fifths": 1, "mode": "major" },\n  "measures": [...]\n}'
+                placeholderTextColor={p.muted}
+                multiline
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={styles.jsonInput}
+              />
+
+              {error ? (
+                <View style={styles.errorBox}>
+                  <Text style={styles.errorText}>{error}</Text>
+                </View>
+              ) : null}
+
+              <View style={styles.reviewActions}>
+                <Button
+                  label="‹ Quay lại"
+                  tone="ghost"
+                  compact
+                  onPress={() => {
+                    setError('');
+                    setStage('pick');
+                  }}
+                />
+                <Button
+                  label="Phân tích & Xem trước"
+                  tone="primary"
+                  compact
+                  onPress={handleParsePastedJson}
+                />
+              </View>
             </ScrollView>
           )}
 
@@ -322,7 +448,7 @@ export function ScanModal({
               <ActivityIndicator size="large" color={p.accent} />
               <Text style={styles.loadingText}>{progressText}</Text>
               <Button
-                label="Hủy quét"
+                label="Hủy"
                 danger
                 compact
                 onPress={() => {
@@ -389,7 +515,7 @@ export function ScanModal({
               </View>
 
               <View style={styles.reviewActions}>
-                <Button label="Quét trang khác" tone="ghost" compact onPress={() => setStage('pick')} />
+                <Button label="Nhập nguồn khác" tone="ghost" compact onPress={() => setStage('pick')} />
                 <View style={styles.reviewCtaGroup}>
                   {canAppendToActive && onAppendMeasures && (
                     <Button
@@ -460,6 +586,11 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 20,
   },
+  mono: {
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    color: p.ink,
+    fontSize: 12,
+  },
   label: {
     color: p.muted,
     fontFamily: fonts.strong,
@@ -469,6 +600,11 @@ const styles = StyleSheet.create({
     color: p.ink,
     fontFamily: fonts.body,
     fontSize: 12,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: p.border,
+    marginVertical: 4,
   },
   workerRow: {
     flexDirection: 'row',
@@ -487,6 +623,25 @@ const styles = StyleSheet.create({
   },
   actionGrid: {
     gap: 8,
+  },
+  jsonToolbar: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  jsonInput: {
+    minHeight: 210,
+    maxHeight: 320,
+    backgroundColor: p.input,
+    borderWidth: 1,
+    borderColor: p.border,
+    borderRadius: 10,
+    padding: 12,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    fontSize: 12,
+    lineHeight: 18,
+    color: p.ink,
+    textAlignVertical: 'top',
   },
   errorBox: {
     backgroundColor: '#fcebec',
