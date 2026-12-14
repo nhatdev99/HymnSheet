@@ -1,5 +1,5 @@
 #import "HymnSheetOrtRunner.h"
-#import <onnxruntime/onnxruntime_c_api.h>
+#import "onnxruntime_c_api.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
