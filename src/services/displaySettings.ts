@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import type { StaffScale } from '../music/layout';
 
 const DISPLAY_SETTINGS_KEY = 'hymnsheet:display:v1';
 
@@ -8,6 +9,7 @@ export type MeasuresPerRowSetting = 'auto' | 2 | 3 | 4 | 5 | 6;
 export type DisplaySettings = {
   measuresPerRow: MeasuresPerRowSetting;
   musicFont: MusicFontId;
+  staffScale: StaffScale;
   showChords: boolean;
   showLyrics: boolean;
 };
@@ -15,6 +17,7 @@ export type DisplaySettings = {
 export const DEFAULT_DISPLAY_SETTINGS: DisplaySettings = {
   measuresPerRow: 'auto',
   musicFont: 'Bravura',
+  staffScale: 'normal',
   showChords: true,
   showLyrics: true,
 };
@@ -29,6 +32,15 @@ export const MEASURES_PER_ROW_OPTIONS: readonly {
   { value: 4, label: '4 ô' },
   { value: 5, label: '5 ô' },
   { value: 6, label: '6 ô' },
+];
+
+export const STAFF_SCALE_OPTIONS: readonly {
+  value: StaffScale;
+  label: string;
+}[] = [
+  { value: 'compact', label: 'Nhỏ gọn' },
+  { value: 'normal', label: 'Vừa' },
+  { value: 'large', label: 'Lớn' },
 ];
 
 export const MUSIC_FONT_OPTIONS: readonly {
@@ -72,9 +84,15 @@ export async function loadDisplaySettings(): Promise<DisplaySettings> {
       font === 'Bravura' || font === 'Leland' || font === 'Petaluma'
         ? font
         : DEFAULT_DISPLAY_SETTINGS.musicFont;
+    const sc = parsed.staffScale;
+    const validScale: StaffScale =
+      sc === 'compact' || sc === 'normal' || sc === 'large'
+        ? sc
+        : DEFAULT_DISPLAY_SETTINGS.staffScale;
     return {
       measuresPerRow: validMpr,
       musicFont: validFont,
+      staffScale: validScale,
       showChords:
         typeof parsed.showChords === 'boolean'
           ? parsed.showChords

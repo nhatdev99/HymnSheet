@@ -13,6 +13,7 @@ import {
   MEASURES_PER_ROW_OPTIONS,
   MUSIC_FONT_OPTIONS,
   musicFontAscentRatio,
+  STAFF_SCALE_OPTIONS,
 } from '../services/displaySettings';
 import {
   deleteOfflinePack,
@@ -138,9 +139,29 @@ export function SettingsModal({
                   ))}
                 </View>
                 <Text style={styles.helperText}>
-                  Chế độ Tự động hiển thị 3 ô nhịp trên điện thoại và 4 ô trên màn hình lớn. Khi
-                  chọn từ 4–6 ô trên màn hình nhỏ, bạn có thể vuốt ngang mượt trên khuông nhạc.
+                  Chế độ Tự động tự cân số ô mỗi dòng theo độ dày nốt và lời bài hát để không bị
+                  chồng chữ. Khi cố định 3–6 ô trên màn hình nhỏ, bạn có thể vuốt ngang mượt.
                 </Text>
+              </View>
+
+              <View style={styles.subGroup}>
+                <Text style={styles.label}>Cỡ khuông nhạc</Text>
+                <View style={styles.chipRow}>
+                  {STAFF_SCALE_OPTIONS.map(opt => (
+                    <Button
+                      key={opt.value}
+                      label={opt.label}
+                      compact
+                      selected={displaySettings.staffScale === opt.value}
+                      onPress={() =>
+                        onChangeDisplaySettings({
+                          ...displaySettings,
+                          staffScale: opt.value,
+                        })
+                      }
+                    />
+                  ))}
+                </View>
               </View>
 
               <View style={styles.subGroup}>

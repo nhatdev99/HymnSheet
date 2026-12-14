@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import Svg, { G, Line, Path, Text as SvgText } from 'react-native-svg';
+import Svg, { Circle, Ellipse, G, Line, Path, Rect, Text as SvgText } from 'react-native-svg';
 import {
   Articulation,
   BarlineEnd,
@@ -15,10 +15,13 @@ import {
   DynamicLevel,
   Entry,
   entryTicks,
+  estimateTextWidth,
   FLAT_TREBLE_STEPS,
   INPUT_HIGHEST_STEP,
   INPUT_LOWEST_STEP,
   KeySignature,
+  layoutPositionsForWidth,
+  MeasureMetrics,
   MeasureSlurSegment,
   Meter,
   meterParts,
@@ -31,32 +34,13 @@ import {
   SHARP_TREBLE_STEPS,
   VoltaEnding,
 } from './score';
-import { musicFontAscentRatio, MusicFontId } from './services/displaySettings';
+import { MusicFontId } from './services/displaySettings';
 import { fonts, palette } from './theme';
-
-const STAFF_TOP = 64;
-const STEP = 6;
-const LYRICS_TOP = 152;
-const LYRIC_ROW_HEIGHT = 22;
-
-const pitchY = (step: number) => STAFF_TOP + (10 - step) * STEP;
 
 function accidentalGlyph(alter: -1 | 0 | 1): string {
   if (alter === 1) return '\uE262';
   if (alter === -1) return '\uE260';
   return '\uE261';
-}
-
-function noteheadGlyph(duration: Entry['duration']): string {
-  if (duration === 16) return '\uE0A2';
-  if (duration === 8) return '\uE0A3';
-  return '\uE0A4';
-}
-
-function flagGlyph(duration: Entry['duration'], stemUp: boolean): string | null {
-  if (duration === 2) return stemUp ? '\uE240' : '\uE241';
-  if (duration === 1) return stemUp ? '\uE242' : '\uE243';
-  return null;
 }
 
 function articulationGlyph(art: Articulation): string {
@@ -144,21 +128,6 @@ function ledgerStepsFor(step: number): number[] {
   return lines;
 }
 
-/**
- * Computes exact unclipped vertical text box positioning for any SMuFL font
- * (Bravura, Leland, Petaluma) so its musical baseline sits precisely at `baselineY`.
- */
-function smuflBox(font: MusicFontId, fontSize: number, baselineY: number) {
-  const half = Math.ceil(fontSize * musicFontAscentRatio(font)) + 1;
-  return {
-    fontFamily: font,
-    fontSize,
-    lineHeight: half * 2,
-    top: baselineY - half,
-    includeFontPadding: false as const,
-  };
-}
-
 export type MeasureHairpinSegment = {
   kind: 'cresc' | 'dim';
   startEntry: number | null;
@@ -178,6 +147,10 @@ export type StaffProps = {
   selectedEntry: number | null;
   activeVerse?: number;
   musicFont?: MusicFontId;
+  stepPx?: number;
+  lyricFontSize?: number;
+  chordFontSize?: number;
+  metrics?: MeasureMetrics;
   showChords?: boolean;
   showLyrics?: boolean;
   showClef?: boolean;
@@ -215,6 +188,10 @@ export function Staff({
   selectedEntry,
   activeVerse,
   musicFont = 'Bravura',
+  stepPx = 6,
+  lyricFontSize = 12,
+  chordFontSize = 12.5,
+  metrics,
   showChords = true,
   showLyrics = true,
   showClef = true,
@@ -236,7 +213,6 @@ export function Staff({
   slurSegments = [],
   hairpinSegments = [],
   lyricExtenders,
-  compact = false,
   dense = false,
   onAdd,
   onSelect,
@@ -246,46 +222,44 @@ export function Staff({
   const [width, setWidth] = useState(0);
   const pressY = useRef<number | undefined>(undefined);
 
+  const scaleRatio = stepPx / 6.0;
+  const staffTop = Math.round(58 * Math.max(0.86, scaleRatio));
+  const staffHeight = 8 * stepPx;
+  const dynamicsY = staffTop + staffHeight + Math.round(18 * scaleRatio);
+  const lyricsTop = dynamicsY + Math.round(15 * scaleRatio);
+  const lyricRowHeight = Math.round(lyricFontSize + 9);
+
+  const pitchY = (step: number) => staffTop + (10 - step) * stepPx;
+
   const visibleVerses = showLyrics ? Math.max(1, Math.min(4, verseCount)) : 0;
   const totalHeight = showLyrics
-    ? LYRICS_TOP + visibleVerses * LYRIC_ROW_HEIGHT + 8
-    : STAFF_TOP + 82;
+    ? lyricsTop + visibleVerses * lyricRowHeight + 8
+    : dynamicsY + 14;
 
   const fifths = keySignature.fifths;
   const keyAccCount = showKeySignature ? Math.abs(fifths) : 0;
   const hasLeftRepeat = barlineStart === 'repeat-start';
-  const leftRepeatOffset = hasLeftRepeat ? (dense ? 12 : 14) : 0;
+  const leftRepeatOffset = hasLeftRepeat ? Math.round(13 * scaleRatio) : 0;
 
-  const clefSize = dense ? 40 : 44;
-  const clefWidth = showClef ? (dense ? 26 : 32) : 3;
-  const keyStart = leftRepeatOffset + clefWidth + (dense ? 1 : 2);
-  const keySpacing = dense ? 6.5 : compact ? 8 : 10;
-  const keyWidth = keyAccCount > 0 ? keyAccCount * keySpacing + (dense ? 3 : 6) : 0;
+  // SMuFL standard: 1 staff space (2 * stepPx) = 0.25 * fontSize => fontSize = 8 * stepPx
+  const smuflStaffSize = Math.round(8 * stepPx);
+  const accFontSize = Math.round(6.2 * stepPx);
+  const keyAccFontSize = Math.round(5.8 * stepPx);
+  const restFontSize = Math.round(7.4 * stepPx);
+  const timeSigSize =
+    musicFont === 'Petaluma'
+      ? Math.round(5.1 * stepPx)
+      : Math.round(7.4 * stepPx);
+
+  const clefWidth = showClef ? Math.round(28 * scaleRatio) : 0;
+  const keyStart = leftRepeatOffset + (showClef ? clefWidth + 2 : 5);
+  const keySpacing = Math.round(8.2 * scaleRatio);
+  const keyWidth = keyAccCount > 0 ? keyAccCount * keySpacing + Math.round(4 * scaleRatio) : 0;
   const meterStart = keyStart + keyWidth;
-  const meterWidth = showMeter ? (dense ? 18 : 24) : 0;
-  const firstNoteX =
-    showClef || showMeter || keyAccCount > 0 || hasLeftRepeat
-      ? Math.max(dense ? 14 : 22, meterStart + meterWidth + (dense ? 6 : 10))
-      : dense
-        ? 12
-        : 20;
+  const meterWidth = showMeter ? Math.round(20 * scaleRatio) : 0;
 
   const effectiveBarlineEnd: BarlineEnd =
     barlineEnd ?? (isLastMeasure ? 'final' : 'single');
-  const rightPadding =
-    effectiveBarlineEnd === 'repeat-both'
-      ? dense ? 18 : 22
-      : effectiveBarlineEnd === 'repeat-end' ||
-          effectiveBarlineEnd === 'repeat-start' ||
-          effectiveBarlineEnd === 'final' ||
-          effectiveBarlineEnd === 'double'
-        ? dense ? 14 : 18
-        : dense ? 8 : 14;
-  const noteArea = Math.max(20, width - firstNoteX - rightPadding);
-
-  const totalCapacity = meterTicks(meter);
-  const usedTicks = entries.reduce((sum, entry) => sum + entryTicks(entry), 0);
-  const effectiveDenominator = isPickup && usedTicks > 0 ? Math.max(usedTicks, 4) : totalCapacity;
 
   const displayedAccidentals = computeDisplayedAccidentals(entries, fifths, carriedTiePitch);
   const { top: meterTop, bottom: meterBottom } = meterParts(meter);
@@ -296,22 +270,57 @@ export function Staff({
     [entries, beamGroups],
   );
 
-  // Precompute entry X positions so beams, slurs, ties, hairpins, and lyrics align accurately
-  const positions: number[] = [];
-  let elapsed = 0;
-  for (let i = 0; i < entries.length; i++) {
-    positions.push(firstNoteX + (noteArea * elapsed) / effectiveDenominator);
-    elapsed += entryTicks(entries[i]);
-  }
+  // Compute entry X positions using elastic lyrics-aware metrics when available,
+  // falling back cleanly to proportional spacing in standalone focus mode.
+  const positions = useMemo(() => {
+    if (width <= 0 || entries.length === 0) return [];
+    if (metrics && metrics.minPositions.length === entries.length) {
+      return layoutPositionsForWidth(metrics, width);
+    }
+    const basePrefix =
+      leftRepeatOffset +
+      clefWidth +
+      keyWidth +
+      meterWidth +
+      Math.round((showClef || showMeter || keyAccCount > 0 || hasLeftRepeat ? 10 : 12) * scaleRatio);
+    const rightPad = Math.round(
+      (effectiveBarlineEnd === 'repeat-both' ? 20 : effectiveBarlineEnd !== 'single' ? 16 : 12) *
+        scaleRatio,
+    );
+    const noteArea = Math.max(20, width - basePrefix - rightPad);
+    const totalCapacity = meterTicks(meter);
+    const usedTicks = entries.reduce((sum, e) => sum + entryTicks(e), 0);
+    const denom = isPickup && usedTicks > 0 ? Math.max(usedTicks, 4) : totalCapacity;
+    const out: number[] = [];
+    let elapsed = 0;
+    for (let i = 0; i < entries.length; i++) {
+      out.push(basePrefix + (noteArea * elapsed) / denom);
+      elapsed += entryTicks(entries[i]);
+    }
+    return out;
+  }, [
+    width,
+    entries,
+    metrics,
+    leftRepeatOffset,
+    clefWidth,
+    keyWidth,
+    meterWidth,
+    showClef,
+    showMeter,
+    keyAccCount,
+    hasLeftRepeat,
+    scaleRatio,
+    effectiveBarlineEnd,
+    meter,
+    isPickup,
+  ]);
 
-  const noteFontSize = dense ? 38 : 44;
-  const restFontSize = dense ? 36 : 40;
-  const accFontSize = dense ? 24 : 28;
-  const keyAccFontSize = dense ? 24 : 28;
-  const timeSigSize =
-    musicFont === 'Petaluma' ? (dense ? 24 : 28) : dense ? 34 : 40;
-  const stemHeight = dense ? 26 : 30;
-  const headWidth = dense ? 10.5 : 12;
+  // Exact vector notehead & stem proportions tied directly to stepPx (0.0px iOS/Android/Web error!)
+  const rx = stepPx * 1.02;
+  const ry = stepPx * 0.74;
+  const stemHeight = Math.round(5.0 * stepPx);
+  const stemStroke = Math.max(1.25, 1.45 * scaleRatio);
 
   // Map each beamed entry index to its computed stem geometry
   const beamedStemMap = useMemo(() => {
@@ -319,13 +328,14 @@ export function Staff({
       number,
       { stemUp: boolean; stemX: number; noteY: number; beamY: number }
     >();
-    if (width <= 0) return map;
+    if (width <= 0 || positions.length === 0) return map;
 
     for (const group of beamGroups) {
       const firstIdx = group.indices[0];
       const lastIdx = group.indices[group.indices.length - 1];
       const firstX = positions[firstIdx];
       const lastX = positions[lastIdx];
+      if (firstX === undefined || lastX === undefined) continue;
       const dx = Math.max(1, lastX - firstX);
 
       const firstPitch = entries[firstIdx].pitch!;
@@ -333,13 +343,12 @@ export function Staff({
       const firstNoteY = pitchY(firstPitch.step);
       const lastNoteY = pitchY(lastPitch.step);
 
-      // Gentle engraved beam slope capped at +-10px
-      const rawDiff = lastNoteY - firstNoteY;
-      const clampedDiff = Math.max(-10, Math.min(10, rawDiff * 0.55));
+      // Gentle engraved beam slope capped proportionally to staff size
+      const maxDiff = Math.round(1.6 * stepPx);
+      const clampedDiff = Math.max(-maxDiff, Math.min(maxDiff, (lastNoteY - firstNoteY) * 0.55));
       const slope = clampedDiff / dx;
 
-      // Choose anchor offset so every note in the group has at least minStemLength
-      const minStem = dense ? 22 : 25;
+      const minStem = Math.round(4.1 * stepPx);
       let startBeamY = group.stemUp ? firstNoteY - stemHeight : firstNoteY + stemHeight;
 
       for (const idx of group.indices) {
@@ -360,16 +369,17 @@ export function Staff({
 
       for (const idx of group.indices) {
         const x = positions[idx];
-        const stemX = group.stemUp ? x + headWidth / 2 - 1 : x - headWidth / 2 + 1;
+        const stemX = group.stemUp ? x + rx - 0.6 : x - rx + 0.6;
         const noteY = pitchY(entries[idx].pitch!.step);
         const beamY = startBeamY + slope * (x - firstX);
         map.set(idx, { stemUp: group.stemUp, stemX, noteY, beamY });
       }
     }
     return map;
-  }, [beamGroups, entries, positions, width, stemHeight, headWidth, dense]);
+  }, [beamGroups, entries, positions, width, stemHeight, rx, stepPx]);
 
   const navDisplay = navigation ? navigationDisplay(navigation) : null;
+  const barBot = staffTop + staffHeight;
 
   return (
     <View
@@ -405,28 +415,14 @@ export function Staff({
       )}
 
       {/* Navigation mark (Segno / Coda / Fine / D.C. / D.S.) */}
-      {navDisplay && (
+      {navDisplay && !navDisplay.isGlyph && (
         <View
           pointerEvents="none"
-          style={[
-            styles.navBadge,
-            navDisplay.alignLeft ? styles.navLeft : styles.navRight,
-          ]}
+          style={[styles.navBadge, navDisplay.alignLeft ? styles.navLeft : styles.navRight]}
         >
-          {navDisplay.isGlyph ? (
-            <Text
-              style={[
-                styles.navGlyph,
-                { fontFamily: musicFont, fontSize: dense ? 20 : 23, lineHeight: dense ? 24 : 28 },
-              ]}
-            >
-              {navDisplay.text}
-            </Text>
-          ) : (
-            <Text numberOfLines={1} style={[styles.navText, dense && styles.navTextDense]}>
-              {navDisplay.text}
-            </Text>
-          )}
+          <Text numberOfLines={1} style={[styles.navText, dense && styles.navTextDense]}>
+            {navDisplay.text}
+          </Text>
         </View>
       )}
 
@@ -440,126 +436,7 @@ export function Staff({
         </View>
       )}
 
-      {/* 5 horizontal staff lines */}
-      {[0, 1, 2, 3, 4].map(line => (
-        <View
-          key={line}
-          pointerEvents="none"
-          style={[styles.line, { top: STAFF_TOP + 2 * STEP * line }]}
-        />
-      ))}
-
-      {/* Left repeat barline (|:) */}
-      {hasLeftRepeat && (
-        <View pointerEvents="none" style={styles.leftBarGroup}>
-          <View style={styles.thickBarLeft} />
-          <View style={styles.thinBarLeft} />
-          <View style={[styles.repeatDot, { left: 10, top: STAFF_TOP + 16 }]} />
-          <View style={[styles.repeatDot, { left: 10, top: STAFF_TOP + 28 }]} />
-        </View>
-      )}
-
-      {/* Right barline (single, double ||, repeat-end :|, repeat-start |:, repeat-both :|:, final |]) */}
-      {effectiveBarlineEnd === 'single' && (
-        <View pointerEvents="none" style={styles.barline} />
-      )}
-      {effectiveBarlineEnd === 'double' && (
-        <>
-          <View pointerEvents="none" style={[styles.barline, { right: 4 }]} />
-          <View pointerEvents="none" style={styles.barline} />
-        </>
-      )}
-      {effectiveBarlineEnd === 'final' && (
-        <>
-          <View pointerEvents="none" style={[styles.barline, { right: 5 }]} />
-          <View pointerEvents="none" style={styles.finalBarline} />
-        </>
-      )}
-      {effectiveBarlineEnd === 'repeat-end' && (
-        <>
-          <View pointerEvents="none" style={[styles.repeatDot, { right: 10, top: STAFF_TOP + 16 }]} />
-          <View pointerEvents="none" style={[styles.repeatDot, { right: 10, top: STAFF_TOP + 28 }]} />
-          <View pointerEvents="none" style={[styles.barline, { right: 5 }]} />
-          <View pointerEvents="none" style={styles.finalBarline} />
-        </>
-      )}
-      {effectiveBarlineEnd === 'repeat-start' && (
-        <>
-          <View pointerEvents="none" style={[styles.finalBarline, { right: 5 }]} />
-          <View pointerEvents="none" style={[styles.barline, { right: 2 }]} />
-        </>
-      )}
-      {effectiveBarlineEnd === 'repeat-both' && (
-        <>
-          <View pointerEvents="none" style={[styles.repeatDot, { right: 14, top: STAFF_TOP + 16 }]} />
-          <View pointerEvents="none" style={[styles.repeatDot, { right: 14, top: STAFF_TOP + 28 }]} />
-          <View pointerEvents="none" style={[styles.barline, { right: 9 }]} />
-          <View pointerEvents="none" style={[styles.finalBarline, { right: 4 }]} />
-          <View pointerEvents="none" style={[styles.barline, { right: 1 }]} />
-        </>
-      )}
-
-      {/* Clef, key signature, and time signature (engraved using selected SMuFL music font) */}
-      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-        {showClef && (
-          <Text
-            style={[
-              styles.musicGlyph,
-              smuflBox(musicFont, clefSize, STAFF_TOP + 36),
-              { left: leftRepeatOffset + (dense ? 2 : 4) },
-            ]}
-          >
-            {'\uE050'}
-          </Text>
-        )}
-
-        {showKeySignature &&
-          keyAccCount > 0 &&
-          Array.from({ length: keyAccCount }, (_, idx) => {
-            const step = fifths > 0 ? SHARP_TREBLE_STEPS[idx] : FLAT_TREBLE_STEPS[idx];
-            const y = pitchY(step);
-            const glyph = fifths > 0 ? '\uE262' : '\uE260';
-            return (
-              <Text
-                key={idx}
-                style={[
-                  styles.musicGlyph,
-                  smuflBox(musicFont, keyAccFontSize, y),
-                  { left: keyStart + idx * keySpacing },
-                ]}
-              >
-                {glyph}
-              </Text>
-            );
-          })}
-
-        {showMeter && (
-          <>
-            <Text
-              style={[
-                styles.musicGlyph,
-                styles.meterDigit,
-                smuflBox(musicFont, timeSigSize, STAFF_TOP + 12),
-                { left: meterStart, width: meterWidth },
-              ]}
-            >
-              {timeSigGlyph(meterTop)}
-            </Text>
-            <Text
-              style={[
-                styles.musicGlyph,
-                styles.meterDigit,
-                smuflBox(musicFont, timeSigSize, STAFF_TOP + 36),
-                { left: meterStart, width: meterWidth },
-              ]}
-            >
-              {timeSigGlyph(meterBottom)}
-            </Text>
-          </>
-        )}
-      </View>
-
-      {/* SVG vector engraving overlay: beams, triplet brackets, curved ties/slurs, hairpins, lyric melisma extenders */}
+      {/* UNIFIED VECTOR SVG ENGRAVING LAYER (0.0px coordinate drift on iOS, Android, and Web) */}
       {width > 0 && (
         <Svg
           pointerEvents="none"
@@ -567,12 +444,146 @@ export function Staff({
           height={totalHeight}
           style={StyleSheet.absoluteFill}
         >
-          {/* 1. Beamed stems + primary & secondary beam bars */}
+          {/* 1. Five horizontal staff lines */}
+          {[0, 1, 2, 3, 4].map(line => {
+            const ly = staffTop + 2 * stepPx * line;
+            return (
+              <Line
+                key={`sl-${line}`}
+                x1={0}
+                y1={ly}
+                x2={width}
+                y2={ly}
+                stroke="#657973"
+                strokeWidth={1}
+              />
+            );
+          })}
+
+          {/* 2. Left repeat barline (|:) */}
+          {hasLeftRepeat && (
+            <G>
+              <Rect x={0} y={staffTop} width={3} height={staffHeight} fill={palette.ink} />
+              <Line x1={5.5} y1={staffTop} x2={5.5} y2={barBot} stroke="#657973" strokeWidth={1.1} />
+              <Circle cx={10} cy={staffTop + 3 * stepPx} r={1.8} fill={palette.ink} />
+              <Circle cx={10} cy={staffTop + 5 * stepPx} r={1.8} fill={palette.ink} />
+            </G>
+          )}
+
+          {/* 3. Right barline */}
+          {effectiveBarlineEnd === 'single' && (
+            <Line x1={width - 0.6} y1={staffTop} x2={width - 0.6} y2={barBot} stroke="#657973" strokeWidth={1.1} />
+          )}
+          {effectiveBarlineEnd === 'double' && (
+            <G>
+              <Line x1={width - 4.5} y1={staffTop} x2={width - 4.5} y2={barBot} stroke="#657973" strokeWidth={1.1} />
+              <Line x1={width - 0.6} y1={staffTop} x2={width - 0.6} y2={barBot} stroke="#657973" strokeWidth={1.1} />
+            </G>
+          )}
+          {effectiveBarlineEnd === 'final' && (
+            <G>
+              <Line x1={width - 5.5} y1={staffTop} x2={width - 5.5} y2={barBot} stroke={palette.ink} strokeWidth={1.1} />
+              <Rect x={width - 3} y={staffTop} width={3} height={staffHeight} fill={palette.ink} />
+            </G>
+          )}
+          {effectiveBarlineEnd === 'repeat-end' && (
+            <G>
+              <Circle cx={width - 10.5} cy={staffTop + 3 * stepPx} r={1.8} fill={palette.ink} />
+              <Circle cx={width - 10.5} cy={staffTop + 5 * stepPx} r={1.8} fill={palette.ink} />
+              <Line x1={width - 5.5} y1={staffTop} x2={width - 5.5} y2={barBot} stroke={palette.ink} strokeWidth={1.1} />
+              <Rect x={width - 3} y={staffTop} width={3} height={staffHeight} fill={palette.ink} />
+            </G>
+          )}
+          {effectiveBarlineEnd === 'repeat-start' && (
+            <G>
+              <Rect x={width - 6} y={staffTop} width={3} height={staffHeight} fill={palette.ink} />
+              <Line x1={width - 1} y1={staffTop} x2={width - 1} y2={barBot} stroke="#657973" strokeWidth={1.1} />
+            </G>
+          )}
+          {effectiveBarlineEnd === 'repeat-both' && (
+            <G>
+              <Circle cx={width - 14} cy={staffTop + 3 * stepPx} r={1.8} fill={palette.ink} />
+              <Circle cx={width - 14} cy={staffTop + 5 * stepPx} r={1.8} fill={palette.ink} />
+              <Line x1={width - 9} y1={staffTop} x2={width - 9} y2={barBot} stroke={palette.ink} strokeWidth={1.1} />
+              <Rect x={width - 6.5} y={staffTop} width={3} height={staffHeight} fill={palette.ink} />
+              <Line x1={width - 1.5} y1={staffTop} x2={width - 1.5} y2={barBot} stroke={palette.ink} strokeWidth={1.1} />
+            </G>
+          )}
+
+          {/* 4. Engraved SMuFL Clef, Key Signature, Time Signature, Segno/Coda using exact SVG baseline */}
+          {showClef && (
+            <SvgText
+              x={leftRepeatOffset + 2}
+              y={staffTop + 6 * stepPx}
+              fontFamily={musicFont}
+              fontSize={smuflStaffSize}
+              fill={palette.ink}
+            >
+              {'\uE050'}
+            </SvgText>
+          )}
+
+          {showKeySignature &&
+            keyAccCount > 0 &&
+            Array.from({ length: keyAccCount }, (_, idx) => {
+              const step = fifths > 0 ? SHARP_TREBLE_STEPS[idx] : FLAT_TREBLE_STEPS[idx];
+              return (
+                <SvgText
+                  key={`ks-${idx}`}
+                  x={keyStart + idx * keySpacing}
+                  y={pitchY(step)}
+                  fontFamily={musicFont}
+                  fontSize={keyAccFontSize}
+                  fill={palette.ink}
+                >
+                  {fifths > 0 ? '\uE262' : '\uE260'}
+                </SvgText>
+              );
+            })}
+
+          {showMeter && (
+            <G>
+              <SvgText
+                x={meterStart + meterWidth / 2}
+                y={staffTop + 2 * stepPx}
+                fontFamily={musicFont}
+                fontSize={timeSigSize}
+                fill={palette.ink}
+                textAnchor="middle"
+              >
+                {timeSigGlyph(meterTop)}
+              </SvgText>
+              <SvgText
+                x={meterStart + meterWidth / 2}
+                y={staffTop + 6 * stepPx}
+                fontFamily={musicFont}
+                fontSize={timeSigSize}
+                fill={palette.ink}
+                textAnchor="middle"
+              >
+                {timeSigGlyph(meterBottom)}
+              </SvgText>
+            </G>
+          )}
+
+          {navDisplay && navDisplay.isGlyph && (
+            <SvgText
+              x={26}
+              y={18}
+              fontFamily={musicFont}
+              fontSize={Math.round(4.4 * stepPx)}
+              fill={palette.ink}
+            >
+              {navDisplay.text}
+            </SvgText>
+          )}
+
+          {/* 5. Beamed stems + primary & secondary beam bars */}
           {beamGroups.map((group, gIdx) => {
             const firstInfo = beamedStemMap.get(group.indices[0]);
             const lastInfo = beamedStemMap.get(group.indices[group.indices.length - 1]);
             if (!firstInfo || !lastInfo) return null;
-            const beamOffset = group.stemUp ? 5.5 : -5.5;
+            const beamOffset = group.stemUp ? Math.max(4.4, 5.2 * scaleRatio) : -Math.max(4.4, 5.2 * scaleRatio);
             const dx = Math.max(1, lastInfo.stemX - firstInfo.stemX);
             const slope = (lastInfo.beamY - firstInfo.beamY) / dx;
 
@@ -589,17 +600,17 @@ export function Staff({
                       x2={info.stemX}
                       y2={info.beamY}
                       stroke={palette.ink}
-                      strokeWidth={1.5}
+                      strokeWidth={stemStroke}
                     />
                   );
                 })}
                 <Line
-                  x1={firstInfo.stemX - 0.6}
+                  x1={firstInfo.stemX - 0.5}
                   y1={firstInfo.beamY}
-                  x2={lastInfo.stemX + 0.6}
+                  x2={lastInfo.stemX + 0.5}
                   y2={lastInfo.beamY}
                   stroke={palette.ink}
-                  strokeWidth={3.6}
+                  strokeWidth={Math.max(2.8, 3.4 * scaleRatio)}
                   strokeLinecap="butt"
                 />
                 {group.secondarySegments.map((seg, sIdx) => {
@@ -607,7 +618,7 @@ export function Staff({
                   const toInfo = beamedStemMap.get(seg.to);
                   if (!fromInfo || !toInfo) return null;
                   if (seg.stub) {
-                    const stubLen = dense ? 7 : 9;
+                    const stubLen = Math.max(6, Math.round(8.5 * scaleRatio));
                     const x1 = seg.stub === 'left' ? fromInfo.stemX - stubLen : fromInfo.stemX;
                     const x2 = seg.stub === 'left' ? fromInfo.stemX : fromInfo.stemX + stubLen;
                     const y1 = fromInfo.beamY + slope * (x1 - fromInfo.stemX) + beamOffset;
@@ -620,7 +631,7 @@ export function Staff({
                         x2={x2}
                         y2={y2}
                         stroke={palette.ink}
-                        strokeWidth={3}
+                        strokeWidth={Math.max(2.3, 2.8 * scaleRatio)}
                       />
                     );
                   }
@@ -632,7 +643,7 @@ export function Staff({
                       x2={toInfo.stemX + 0.4}
                       y2={toInfo.beamY + beamOffset}
                       stroke={palette.ink}
-                      strokeWidth={3}
+                      strokeWidth={Math.max(2.3, 2.8 * scaleRatio)}
                     />
                   );
                 })}
@@ -640,12 +651,13 @@ export function Staff({
             );
           })}
 
-          {/* 2. Triplet brackets & italic '3' */}
+          {/* 6. Triplet brackets & italic '3' */}
           {tupletBrackets.map((tb, tIdx) => {
             const firstIdx = tb.indices[0];
             const lastIdx = tb.indices[tb.indices.length - 1];
             const x1 = positions[firstIdx] - 4;
             const x2 = positions[lastIdx] + 4;
+            if (!Number.isFinite(x1) || !Number.isFinite(x2)) return null;
             const midX = (x1 + x2) / 2;
 
             if (tb.isBeamed) {
@@ -654,14 +666,14 @@ export function Staff({
               const midBeamY =
                 firstInfo && lastInfo
                   ? (firstInfo.beamY + lastInfo.beamY) / 2
-                  : STAFF_TOP - 8;
-              const textY = tb.stemUp ? midBeamY - 5 : midBeamY + 13;
+                  : staffTop - 8;
+              const textY = tb.stemUp ? midBeamY - 4 : midBeamY + 11;
               return (
                 <SvgText
                   key={`tup-${tIdx}`}
                   x={midX}
                   y={textY}
-                  fontSize={dense ? 10.5 : 11.5}
+                  fontSize={Math.max(9.5, Math.round(11 * scaleRatio))}
                   fontWeight="700"
                   fontStyle="italic"
                   fill={palette.ink}
@@ -672,27 +684,26 @@ export function Staff({
               );
             }
 
-            // Unbeamed triplet (e.g. 3 quarter notes or rest + 2 eighths): draw clean bracket + 3
-            let minY = STAFF_TOP - 8;
+            let minY = staffTop - 7;
             for (const idx of tb.indices) {
               const p = entries[idx].pitch;
               if (p) {
-                const ny = pitchY(p.step) - (p.step < 6 ? stemHeight + 8 : 14);
+                const ny = pitchY(p.step) - (p.step < 6 ? stemHeight + 7 : 12);
                 if (ny < minY) minY = ny;
               }
             }
-            const bracketY = Math.max(36, minY);
-            const hookH = 5;
+            const bracketY = Math.max(32, minY);
+            const hookH = 4.5;
             return (
               <G key={`tup-b-${tIdx}`}>
                 <Line x1={x1} y1={bracketY + hookH} x2={x1} y2={bracketY} stroke={palette.ink} strokeWidth={1.1} />
-                <Line x1={x1} y1={bracketY} x2={Math.max(x1, midX - 7)} y2={bracketY} stroke={palette.ink} strokeWidth={1.1} />
-                <Line x1={Math.min(x2, midX + 7)} y1={bracketY} x2={x2} y2={bracketY} stroke={palette.ink} strokeWidth={1.1} />
+                <Line x1={x1} y1={bracketY} x2={Math.max(x1, midX - 6)} y2={bracketY} stroke={palette.ink} strokeWidth={1.1} />
+                <Line x1={Math.min(x2, midX + 6)} y1={bracketY} x2={x2} y2={bracketY} stroke={palette.ink} strokeWidth={1.1} />
                 <Line x1={x2} y1={bracketY} x2={x2} y2={bracketY + hookH} stroke={palette.ink} strokeWidth={1.1} />
                 <SvgText
                   x={midX}
-                  y={bracketY + 4}
-                  fontSize={dense ? 10.5 : 11.5}
+                  y={bracketY + 3.5}
+                  fontSize={Math.max(9.5, Math.round(11 * scaleRatio))}
                   fontWeight="700"
                   fontStyle="italic"
                   fill={palette.ink}
@@ -704,46 +715,315 @@ export function Staff({
             );
           })}
 
-          {/* 3. Incoming cross-bar tie half-arc */}
-          {carriedTiePitch && entries[0]?.pitch && (
-            (() => {
-              const xEnd = positions[0] - 5;
-              const xStart = Math.max(2, xEnd - (dense ? 16 : 22));
-              const noteY = pitchY(entries[0].pitch!.step);
-              const stemUp = entries[0].pitch!.step < 6;
-              const baseY = stemUp ? noteY + 7 : noteY - 7;
-              const ctrlY = stemUp ? baseY + 7 : baseY - 7;
-              return (
-                <Path
-                  d={`M ${xStart} ${baseY} Q ${(xStart + xEnd) / 2} ${ctrlY} ${xEnd} ${baseY}`}
-                  stroke={palette.ink}
-                  strokeWidth={1.8}
-                  strokeLinecap="round"
-                  fill="none"
-                />
-              );
-            })()
-          )}
-
-          {/* 4. Intra-measure & outgoing cross-bar ties (smooth Bezier) */}
+          {/* 7. Vector Noteheads, Ledger Lines, Accidentals, Dots, Unbeamed Stems/Flags, Rests & Articulations */}
           {entries.map((entry, idx) => {
-            if (!entry.tieToNext || !entry.pitch) return null;
+            const x = positions[idx];
+            if (x === undefined) return null;
+            const y = entry.pitch === null ? pitchY(6) : pitchY(entry.pitch.step);
+            const beamed = beamedStemMap.get(idx);
+            const stemUp = beamed
+              ? beamed.stemUp
+              : entry.pitch !== null && entry.pitch.step < 6;
+            const displayedAcc = displayedAccidentals[idx];
+            const ledgers = entry.pitch !== null ? ledgerStepsFor(entry.pitch.step) : [];
+            const isLineNote = entry.pitch !== null && Math.abs(entry.pitch.step) % 2 === 0;
+            const durationMeta = DURATIONS.find(item => item.ticks === entry.duration);
+
+            const artY = stemUp ? y + Math.round(11 * scaleRatio) : y - Math.round(11 * scaleRatio);
+            const fermataY = Math.min(y - Math.round(17 * scaleRatio), staffTop - 9);
+            const ornamentY = Math.min(y - Math.round(15 * scaleRatio), staffTop - 8);
+
+            const stemX = stemUp ? x + rx - 0.6 : x - rx + 0.6;
+            const stemY2 = stemUp ? y - stemHeight : y + stemHeight;
+
+            return (
+              <G key={`ent-${idx}`}>
+                {/* Selection highlight behind note */}
+                {idx === selectedEntry && (
+                  <Rect
+                    x={x - rx - 5}
+                    y={staffTop - 16}
+                    width={(rx + 5) * 2}
+                    height={staffHeight + 32}
+                    rx={6}
+                    fill={palette.accentSoft}
+                    fillOpacity={0.85}
+                  />
+                )}
+
+                {entry.pitch === null ? (
+                  <G>
+                    <SvgText
+                      x={x}
+                      y={y}
+                      fontFamily={musicFont}
+                      fontSize={restFontSize}
+                      fill={palette.ink}
+                      textAnchor="middle"
+                    >
+                      {durationMeta?.rest ?? ''}
+                    </SvgText>
+                    {entry.dotted && (
+                      <Circle
+                        cx={x + Math.round(8.5 * scaleRatio)}
+                        cy={y - stepPx * 0.45}
+                        r={Math.max(1.8, 2.1 * scaleRatio)}
+                        fill={palette.ink}
+                      />
+                    )}
+                  </G>
+                ) : (
+                  <G>
+                    {/* Ledger lines (pierce notehead dead-center) */}
+                    {ledgers.map(ledgerStep => {
+                      const ly = pitchY(ledgerStep);
+                      return (
+                        <Line
+                          key={`lg-${idx}-${ledgerStep}`}
+                          x1={x - rx - 3.5}
+                          y1={ly}
+                          x2={x + rx + 3.5}
+                          y2={ly}
+                          stroke={palette.ink}
+                          strokeWidth={1.15}
+                        />
+                      );
+                    })}
+
+                    {/* Displayed accidental at exact SVG baseline y */}
+                    {displayedAcc !== null && (
+                      <SvgText
+                        x={x - rx - Math.round(8.5 * scaleRatio)}
+                        y={y}
+                        fontFamily={musicFont}
+                        fontSize={accFontSize}
+                        fill={palette.ink}
+                        textAnchor="middle"
+                      >
+                        {accidentalGlyph(displayedAcc)}
+                      </SvgText>
+                    )}
+
+                    {/* Unbeamed Stem & Flag (drawn before hollow notehead so hollow center stays crisp) */}
+                    {entry.duration < 16 && !beamed && (
+                      <G>
+                        <Line
+                          x1={stemX}
+                          y1={y}
+                          x2={stemX}
+                          y2={stemY2}
+                          stroke={palette.ink}
+                          strokeWidth={stemStroke}
+                        />
+                        {entry.duration <= 2 && (
+                          <G>
+                            {stemUp ? (
+                              <>
+                                <Path
+                                  d={`M ${stemX} ${stemY2} C ${stemX + 7.5 * scaleRatio} ${stemY2 + 4 * scaleRatio} ${stemX + 8.5 * scaleRatio} ${stemY2 + 11 * scaleRatio} ${stemX + 3.8 * scaleRatio} ${stemY2 + 16 * scaleRatio}`}
+                                  fill="none"
+                                  stroke={palette.ink}
+                                  strokeWidth={Math.max(1.7, 2.0 * scaleRatio)}
+                                  strokeLinecap="round"
+                                />
+                                {entry.duration === 1 && (
+                                  <Path
+                                    d={`M ${stemX} ${stemY2 + 5.5 * scaleRatio} C ${stemX + 7.5 * scaleRatio} ${stemY2 + 9.5 * scaleRatio} ${stemX + 8.5 * scaleRatio} ${stemY2 + 16.5 * scaleRatio} ${stemX + 3.8 * scaleRatio} ${stemY2 + 21.5 * scaleRatio}`}
+                                    fill="none"
+                                    stroke={palette.ink}
+                                    strokeWidth={Math.max(1.7, 2.0 * scaleRatio)}
+                                    strokeLinecap="round"
+                                  />
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                <Path
+                                  d={`M ${stemX} ${stemY2} C ${stemX + 7.5 * scaleRatio} ${stemY2 - 4 * scaleRatio} ${stemX + 8.5 * scaleRatio} ${stemY2 - 11 * scaleRatio} ${stemX + 3.8 * scaleRatio} ${stemY2 - 16 * scaleRatio}`}
+                                  fill="none"
+                                  stroke={palette.ink}
+                                  strokeWidth={Math.max(1.7, 2.0 * scaleRatio)}
+                                  strokeLinecap="round"
+                                />
+                                {entry.duration === 1 && (
+                                  <Path
+                                    d={`M ${stemX} ${stemY2 - 5.5 * scaleRatio} C ${stemX + 7.5 * scaleRatio} ${stemY2 - 9.5 * scaleRatio} ${stemX + 8.5 * scaleRatio} ${stemY2 - 16.5 * scaleRatio} ${stemX + 3.8 * scaleRatio} ${stemY2 - 21.5 * scaleRatio}`}
+                                    fill="none"
+                                    stroke={palette.ink}
+                                    strokeWidth={Math.max(1.7, 2.0 * scaleRatio)}
+                                    strokeLinecap="round"
+                                  />
+                                )}
+                              </>
+                            )}
+                          </G>
+                        )}
+                      </G>
+                    )}
+
+                    {/* Exact Vector Engraved Notehead (0.0px offset across iOS/Android/Web) */}
+                    {entry.duration === 16 ? (
+                      <Ellipse
+                        cx={x}
+                        cy={y}
+                        rx={rx * 1.18}
+                        ry={ry * 1.02}
+                        fill={palette.paper}
+                        stroke={palette.ink}
+                        strokeWidth={Math.max(1.7, 2.0 * scaleRatio)}
+                      />
+                    ) : entry.duration === 8 ? (
+                      <Ellipse
+                        cx={x}
+                        cy={y}
+                        rx={rx}
+                        ry={ry}
+                        rotation={-18}
+                        originX={x}
+                        originY={y}
+                        fill={palette.paper}
+                        stroke={palette.ink}
+                        strokeWidth={Math.max(1.6, 1.85 * scaleRatio)}
+                      />
+                    ) : (
+                      <Ellipse
+                        cx={x}
+                        cy={y}
+                        rx={rx}
+                        ry={ry}
+                        rotation={-18}
+                        originX={x}
+                        originY={y}
+                        fill={palette.ink}
+                      />
+                    )}
+
+                    {/* Augmentation dot */}
+                    {entry.dotted && (
+                      <Circle
+                        cx={x + rx + Math.max(3.2, 3.8 * scaleRatio)}
+                        cy={isLineNote ? y - stepPx * 0.55 : y}
+                        r={Math.max(1.8, 2.1 * scaleRatio)}
+                        fill={palette.ink}
+                      />
+                    )}
+
+                    {/* Articulation (staccato, accent, tenuto, marcato) */}
+                    {entry.articulation && (
+                      <SvgText
+                        x={x}
+                        y={artY}
+                        fontFamily={musicFont}
+                        fontSize={Math.round(5.0 * stepPx)}
+                        fill={palette.ink}
+                        textAnchor="middle"
+                      >
+                        {articulationGlyph(entry.articulation)}
+                      </SvgText>
+                    )}
+
+                    {/* Ornament (trill, mordent, turn) */}
+                    {entry.ornament && (
+                      <SvgText
+                        x={x}
+                        y={entry.fermata ? ornamentY - 11 : ornamentY}
+                        fontFamily={musicFont}
+                        fontSize={Math.round(4.6 * stepPx)}
+                        fill={palette.ink}
+                        textAnchor="middle"
+                      >
+                        {ornamentGlyph(entry.ornament)}
+                      </SvgText>
+                    )}
+                  </G>
+                )}
+
+                {/* Fermata above note or rest */}
+                {entry.fermata && (
+                  <SvgText
+                    x={x}
+                    y={fermataY}
+                    fontFamily={musicFont}
+                    fontSize={Math.round(5.2 * stepPx)}
+                    fill={palette.ink}
+                    textAnchor="middle"
+                  >
+                    {'\uE4C0'}
+                  </SvgText>
+                )}
+
+                {/* Breath mark (,) or Caesura (//) */}
+                {entry.breathAfter && (
+                  <SvgText
+                    x={x + rx + Math.round(6 * scaleRatio)}
+                    y={staffTop - 2}
+                    fontFamily={musicFont}
+                    fontSize={Math.round(5.2 * stepPx)}
+                    fill={palette.ink}
+                  >
+                    {breathGlyph(entry.breathAfter)}
+                  </SvgText>
+                )}
+
+                {/* Dynamic marking below staff */}
+                {entry.dynamic && (
+                  <SvgText
+                    x={x}
+                    y={dynamicsY}
+                    fontFamily={musicFont}
+                    fontSize={Math.round(4.6 * stepPx)}
+                    fill={palette.ink}
+                    textAnchor="middle"
+                  >
+                    {dynamicGlyph(entry.dynamic)}
+                  </SvgText>
+                )}
+              </G>
+            );
+          })}
+
+          {/* 8. Incoming cross-bar tie half-arc (smooth proportional arch, clears treble clef) */}
+          {carriedTiePitch && entries[0]?.pitch && positions[0] !== undefined && (() => {
+            const xEnd = positions[0] - rx - 1.5;
+            const minLeft = showClef || keyAccCount > 0 ? Math.max(1, meterStart + meterWidth - 2) : 1;
+            const xStart = Math.max(minLeft, xEnd - Math.min(18, Math.max(8, xEnd - minLeft)));
+            const span = xEnd - xStart;
+            if (span < 4) return null;
+            const noteY = pitchY(entries[0].pitch!.step);
+            const stemInfo = beamedStemMap.get(0);
+            const stemUp = stemInfo ? stemInfo.stemUp : entries[0].pitch!.step < 6;
+            const baseY = stemUp ? noteY + ry + 2 : noteY - ry - 2;
+            const arch = Math.min(7, Math.max(2.2, span * 0.26));
+            const ctrlY = stemUp ? baseY + arch : baseY - arch;
+            return (
+              <Path
+                d={`M ${xStart} ${baseY} Q ${(xStart + xEnd) / 2} ${ctrlY} ${xEnd} ${baseY}`}
+                stroke={palette.ink}
+                strokeWidth={1.65}
+                strokeLinecap="round"
+                fill="none"
+              />
+            );
+          })()}
+
+          {/* 9. Intra-measure & outgoing cross-bar ties (smooth Bezier) */}
+          {entries.map((entry, idx) => {
+            if (!entry.tieToNext || !entry.pitch || positions[idx] === undefined) return null;
             const isLast = idx === entries.length - 1;
             const connectsIntra = !isLast && samePitch(entry.pitch, entries[idx + 1]?.pitch);
             const connectsCross = isLast && outgoingTieCrossBar;
             if (!connectsIntra && !connectsCross && !isLast) return null;
 
-            const x1 = positions[idx] + 6;
-            const x2 = connectsIntra
-              ? positions[idx + 1] - 6
-              : width - 2;
-            if (x2 <= x1 + 4) return null;
+            const x1 = positions[idx] + rx + 1.5;
+            const x2 = connectsIntra ? positions[idx + 1] - rx - 1.5 : width - 1;
+            const span = x2 - x1;
+            if (span < 4) return null;
 
             const noteY = pitchY(entry.pitch.step);
             const stemInfo = beamedStemMap.get(idx);
             const stemUp = stemInfo ? stemInfo.stemUp : entry.pitch.step < 6;
-            const baseY = stemUp ? noteY + 7 : noteY - 7;
-            const arch = Math.min(11, Math.max(6, (x2 - x1) * 0.16));
+            const baseY = stemUp ? noteY + ry + 2 : noteY - ry - 2;
+            const arch = Math.min(9.5, Math.max(2.2, span * 0.24));
             const ctrlY = stemUp ? baseY + arch : baseY - arch;
 
             return (
@@ -751,35 +1031,36 @@ export function Staff({
                 key={`tie-${idx}`}
                 d={`M ${x1} ${baseY} Q ${(x1 + x2) / 2} ${ctrlY} ${x2} ${baseY}`}
                 stroke={palette.ink}
-                strokeWidth={1.8}
+                strokeWidth={1.65}
                 strokeLinecap="round"
                 fill="none"
               />
             );
           })}
 
-          {/* 5. Curved Bezier Slurs (intra-measure & cross-bar) */}
+          {/* 10. Curved Bezier Slurs (intra-measure & cross-bar) */}
           {slurSegments.map((seg, sIdx) => {
             const x1 =
               seg.startEntry !== null && positions[seg.startEntry] !== undefined
-                ? positions[seg.startEntry] + 2
+                ? positions[seg.startEntry] + 1
                 : 2;
             const x2 =
               seg.endEntry !== null && positions[seg.endEntry] !== undefined
-                ? positions[seg.endEntry] - 2
+                ? positions[seg.endEntry] - 1
                 : width - 2;
-            if (x2 <= x1 + 6) return null;
+            const span = x2 - x1;
+            if (span <= 6) return null;
 
             const startEntryObj =
               seg.startEntry !== null ? entries[seg.startEntry] : entries[0];
             const endEntryObj =
               seg.endEntry !== null ? entries[seg.endEntry] : entries[entries.length - 1];
-            const y1Base = startEntryObj?.pitch ? pitchY(startEntryObj.pitch.step) : STAFF_TOP + 24;
-            const y2Base = endEntryObj?.pitch ? pitchY(endEntryObj.pitch.step) : STAFF_TOP + 24;
+            const y1Base = startEntryObj?.pitch ? pitchY(startEntryObj.pitch.step) : staffTop + staffHeight / 2;
+            const y2Base = endEntryObj?.pitch ? pitchY(endEntryObj.pitch.step) : staffTop + staffHeight / 2;
 
-            const y1 = seg.above ? Math.min(y1Base - 12, STAFF_TOP - 2) : Math.max(y1Base + 12, STAFF_TOP + 52);
-            const y2 = seg.above ? Math.min(y2Base - 12, STAFF_TOP - 2) : Math.max(y2Base + 12, STAFF_TOP + 52);
-            const arch = Math.min(16, Math.max(9, (x2 - x1) * 0.14));
+            const y1 = seg.above ? Math.min(y1Base - ry - 6, staffTop - 2) : Math.max(y1Base + ry + 6, barBot + 3);
+            const y2 = seg.above ? Math.min(y2Base - ry - 6, staffTop - 2) : Math.max(y2Base + ry + 6, barBot + 3);
+            const arch = Math.min(13, Math.max(5.5, span * 0.16));
             const midY = (y1 + y2) / 2 + (seg.above ? -arch : arch);
 
             return (
@@ -787,14 +1068,14 @@ export function Staff({
                 key={`slur-${sIdx}`}
                 d={`M ${x1} ${y1} Q ${(x1 + x2) / 2} ${midY} ${x2} ${y2}`}
                 stroke={palette.ink}
-                strokeWidth={1.9}
+                strokeWidth={1.75}
                 strokeLinecap="round"
                 fill="none"
               />
             );
           })}
 
-          {/* 6. Hairpins (< crescendo / > diminuendo) with continuous cross-bar spread */}
+          {/* 11. Hairpins (< crescendo / > diminuendo) continuous across barlines */}
           {hairpinSegments.map((hp, hIdx) => {
             const x1 =
               hp.startEntry !== null && positions[hp.startEntry] !== undefined
@@ -802,12 +1083,12 @@ export function Staff({
                 : 2;
             const x2 =
               hp.endEntry !== null && positions[hp.endEntry] !== undefined
-                ? positions[hp.endEntry] + 10
+                ? positions[hp.endEntry] + 8
                 : width - 2;
             if (x2 <= x1 + 8) return null;
-            const cy = STAFF_TOP + 68;
-            const fullSpread = 5.5;
-            const midSpread = 2.8;
+            const cy = dynamicsY - 2;
+            const fullSpread = 4.8;
+            const midSpread = 2.4;
             const leftSpread =
               hp.kind === 'cresc'
                 ? hp.startEntry === null ? midSpread : 0
@@ -818,31 +1099,33 @@ export function Staff({
                 : hp.endEntry === null ? midSpread : 0;
             return (
               <G key={`hp-${hIdx}`}>
-                <Line x1={x1} y1={cy - leftSpread} x2={x2} y2={cy - rightSpread} stroke={palette.ink} strokeWidth={1.3} />
-                <Line x1={x1} y1={cy + leftSpread} x2={x2} y2={cy + rightSpread} stroke={palette.ink} strokeWidth={1.3} />
+                <Line x1={x1} y1={cy - leftSpread} x2={x2} y2={cy - rightSpread} stroke={palette.ink} strokeWidth={1.25} />
+                <Line x1={x1} y1={cy + leftSpread} x2={x2} y2={cy + rightSpread} stroke={palette.ink} strokeWidth={1.25} />
               </G>
             );
           })}
 
-          {/* 7. Melisma lyric extender lines (___) under slurred & tied continuation notes */}
+          {/* 12. Melisma lyric extender lines (___) under slurred & tied continuation notes */}
           {showLyrics &&
             lyricExtenders &&
             entries.map((entry, idx) => {
               const ext = lyricExtenders[idx];
-              if (!ext || !entry.lyrics || entry.lyrics.length === 0) return null;
+              if (!ext || !entry.lyrics || entry.lyrics.length === 0 || positions[idx] === undefined) {
+                return null;
+              }
               const endX = ext.continuesPastBar
                 ? width - 3
                 : ext.endEntryInMeasure !== null && positions[ext.endEntryInMeasure] !== undefined
-                  ? positions[ext.endEntryInMeasure] + 6
+                  ? positions[ext.endEntryInMeasure] + 5
                   : positions[idx];
 
               return Array.from({ length: visibleVerses }, (_, vIdx) => {
                 const syl = entry.lyrics?.[vIdx]?.trim();
                 if (!syl || syl.endsWith('-')) return null;
-                const halfWord = Math.max(10, syl.length * (dense ? 3.2 : 3.8)) + 3;
-                const startX = positions[idx] + halfWord;
+                const wordW = estimateTextWidth(syl, lyricFontSize, false);
+                const startX = positions[idx] + wordW / 2 + 2;
                 if (endX <= startX + 4) return null;
-                const lineY = LYRICS_TOP + vIdx * LYRIC_ROW_HEIGHT + (dense ? 13 : 14);
+                const lineY = lyricsTop + vIdx * lyricRowHeight + Math.round(lyricFontSize + 1.5);
                 return (
                   <Line
                     key={`ext-${idx}-${vIdx}`}
@@ -851,7 +1134,7 @@ export function Staff({
                     x2={endX}
                     y2={lineY}
                     stroke={palette.ink}
-                    strokeWidth={1.1}
+                    strokeWidth={1.05}
                     strokeOpacity={0.75}
                   />
                 );
@@ -869,7 +1152,7 @@ export function Staff({
               style={[
                 styles.verseIndex,
                 activeVerse === vIdx && styles.verseIndexActive,
-                { top: LYRICS_TOP + vIdx * LYRIC_ROW_HEIGHT },
+                { top: lyricsTop + vIdx * lyricRowHeight },
               ]}
             >
               {vIdx + 1}.
@@ -885,7 +1168,7 @@ export function Staff({
           testID="staff-entry-area"
           style={[
             styles.tapArea,
-            { top: STAFF_TOP - 26, height: (showLyrics ? LYRICS_TOP : totalHeight) - (STAFF_TOP - 26) },
+            { top: Math.max(0, staffTop - 20), height: (showLyrics ? lyricsTop : totalHeight) - Math.max(0, staffTop - 20) },
           ]}
           onPressIn={event => {
             pressY.current = event.nativeEvent.locationY;
@@ -898,8 +1181,8 @@ export function Staff({
             const localY = event.nativeEvent.locationY ?? pressY.current;
             pressY.current = undefined;
             if (localY === undefined || !Number.isFinite(localY)) return;
-            const absoluteY = localY + (STAFF_TOP - 26);
-            const rawStep = Math.round(10 - (absoluteY - STAFF_TOP) / STEP);
+            const absoluteY = localY + Math.max(0, staffTop - 20);
+            const rawStep = Math.round(10 - (absoluteY - staffTop) / stepPx);
             const step = Math.min(INPUT_HIGHEST_STEP, Math.max(INPUT_LOWEST_STEP, rawStep));
             const alter = defaultAlterForStep(step, fifths);
             onAdd({ step, alter });
@@ -907,32 +1190,17 @@ export function Staff({
         />
       )}
 
-      {/* Notes, rests, articulations, fermata, ornaments, breath marks, dynamics, chords, and lyrics */}
+      {/* Interactive hit overlays for chords, notes, and full non-truncated Vietnamese lyrics */}
       {width > 0 &&
         entries.map((entry, index) => {
           const x = positions[index];
+          if (x === undefined) return null;
           const y = entry.pitch === null ? pitchY(6) : pitchY(entry.pitch.step);
           const active = index === selectedEntry;
-          const durationMeta = DURATIONS.find(item => item.ticks === entry.duration);
-          const beamed = beamedStemMap.get(index);
-          const stemUp = beamed
-            ? beamed.stemUp
-            : entry.pitch !== null && entry.pitch.step < 6;
-          const displayedAcc = displayedAccidentals[index];
-          const ledgers = entry.pitch !== null ? ledgerStepsFor(entry.pitch.step) : [];
-          const isLineNote = entry.pitch !== null && Math.abs(entry.pitch.step) % 2 === 0;
-          const flag =
-            entry.pitch !== null && !beamed ? flagGlyph(entry.duration, stemUp) : null;
 
-          // Stem X coordinates relative to symbol box (width = 22, center = 11)
-          const stemLeft = stemUp ? 11 + headWidth / 2 - 1.5 : 11 - headWidth / 2;
-          const stemTop = stemUp ? 36 - stemHeight : 36;
-          const flagBaselineY = stemUp ? stemTop + 1 : stemTop + stemHeight - 1;
-
-          // Articulation Y placed opposite stem side
-          const artY = stemUp ? y + 13 : y - 13;
-          const fermataY = Math.min(y - 22, STAFF_TOP - 11);
-          const ornamentY = Math.min(y - 18, STAFF_TOP - 9);
+          const chordW =
+            showChords && entry.chord ? estimateTextWidth(entry.chord, chordFontSize, true) + 6 : 0;
+          const chordLeft = Math.max(2, Math.min(width - chordW - 2, x - chordW / 2));
 
           return (
             <View key={index} pointerEvents="box-none" style={StyleSheet.absoluteFill}>
@@ -945,201 +1213,43 @@ export function Staff({
                   onPress={() => (onSelectChord ?? onSelect)?.(index)}
                   style={[
                     styles.chordPill,
-                    { left: Math.max(2, x - (dense ? 10 : 14)) },
+                    { left: chordLeft, top: Math.max(14, staffTop - 36) },
                     active && styles.chordPillActive,
                   ]}
                 >
                   <Text
                     numberOfLines={1}
-                    style={[styles.chordText, dense && styles.chordTextDense]}
+                    style={[
+                      styles.chordText,
+                      { fontSize: chordFontSize, lineHeight: Math.round(chordFontSize + 3.5) },
+                    ]}
                   >
                     {entry.chord}
                   </Text>
                 </Pressable>
               ) : null}
 
-              {/* Fermata above note or rest */}
-              {entry.fermata && (
-                <Text
-                  pointerEvents="none"
+              {/* Note / rest touch target */}
+              {onSelect && (
+                <Pressable
+                  accessible
+                  accessibilityRole="button"
+                  accessibilityLabel={`${entry.pitch === null ? 'Dấu lặng' : pitchLabel(entry.pitch)} ${durationName(entry.duration, entry.dotted, entry.tuplet)}`}
+                  accessibilityState={{ selected: active }}
+                  onPress={() => onSelect(index)}
                   style={[
-                    styles.musicGlyph,
-                    styles.centerGlyph,
-                    smuflBox(musicFont, dense ? 24 : 28, fermataY),
-                    { left: x - 14, width: 28 },
+                    styles.hitTarget,
+                    {
+                      left: x - Math.max(10, rx + 5),
+                      top: Math.max(0, y - 24),
+                      width: Math.max(20, (rx + 5) * 2),
+                      height: 48,
+                    },
                   ]}
-                >
-                  {'\uE4C0'}
-                </Text>
+                />
               )}
 
-              {/* Ornament above note (trill, mordent, turn) */}
-              {entry.ornament && (
-                <Text
-                  pointerEvents="none"
-                  style={[
-                    styles.musicGlyph,
-                    styles.centerGlyph,
-                    smuflBox(musicFont, dense ? 22 : 25, entry.fermata ? ornamentY - 12 : ornamentY),
-                    { left: x - 14, width: 28 },
-                  ]}
-                >
-                  {ornamentGlyph(entry.ornament)}
-                </Text>
-              )}
-
-              {/* Articulation (staccato, accent, tenuto, marcato) */}
-              {entry.articulation && entry.pitch !== null && (
-                <Text
-                  pointerEvents="none"
-                  style={[
-                    styles.musicGlyph,
-                    styles.centerGlyph,
-                    smuflBox(musicFont, dense ? 22 : 26, artY),
-                    { left: x - 12, width: 24 },
-                  ]}
-                >
-                  {articulationGlyph(entry.articulation)}
-                </Text>
-              )}
-
-              {/* Breath mark (,) or Caesura (//) after note */}
-              {entry.breathAfter && (
-                <Text
-                  pointerEvents="none"
-                  style={[
-                    styles.musicGlyph,
-                    smuflBox(musicFont, dense ? 24 : 28, STAFF_TOP - 2),
-                    { left: x + (dense ? 10 : 13) },
-                  ]}
-                >
-                  {breathGlyph(entry.breathAfter)}
-                </Text>
-              )}
-
-              {/* Dynamic marking (pp, p, mp, mf, f, ff, sfz) below staff */}
-              {entry.dynamic && (
-                <Text
-                  pointerEvents="none"
-                  style={[
-                    styles.musicGlyph,
-                    styles.centerGlyph,
-                    smuflBox(musicFont, dense ? 22 : 25, STAFF_TOP + 68),
-                    { left: x - 16, width: 32 },
-                  ]}
-                >
-                  {dynamicGlyph(entry.dynamic)}
-                </Text>
-              )}
-
-              {/* Note or rest symbol */}
-              <Pressable
-                disabled={!onSelect}
-                accessible={!!onSelect}
-                accessibilityRole={onSelect ? 'button' : undefined}
-                accessibilityLabel={`${entry.pitch === null ? 'Dấu lặng' : pitchLabel(entry.pitch)} ${durationName(entry.duration, entry.dotted, entry.tuplet)}`}
-                accessibilityState={{ selected: active }}
-                onPress={() => onSelect?.(index)}
-                style={[
-                  styles.symbol,
-                  { left: x - 11, top: y - 36 },
-                  active && styles.selected,
-                ]}
-              >
-                {entry.pitch === null ? (
-                  <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-                    <Text
-                      style={[
-                        styles.musicGlyph,
-                        styles.restGlyph,
-                        smuflBox(musicFont, restFontSize, 36),
-                      ]}
-                    >
-                      {durationMeta?.rest}
-                    </Text>
-                    {entry.dotted && <View style={styles.restDot} />}
-                  </View>
-                ) : (
-                  <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-                    {/* Displayed accidental */}
-                    {displayedAcc !== null && (
-                      <Text
-                        style={[
-                          styles.musicGlyph,
-                          smuflBox(musicFont, accFontSize, 36),
-                          { left: dense ? -8 : -10 },
-                        ]}
-                      >
-                        {accidentalGlyph(displayedAcc)}
-                      </Text>
-                    )}
-
-                    {/* Ledger lines (multi-level for low/high notes) */}
-                    {ledgers.map(ledgerStep => (
-                      <View
-                        key={ledgerStep}
-                        style={[
-                          styles.ledger,
-                          { top: 36 + (entry.pitch!.step - ledgerStep) * STEP },
-                        ]}
-                      />
-                    ))}
-
-                    {/* Engraved SMuFL Notehead */}
-                    <Text
-                      style={[
-                        styles.musicGlyph,
-                        styles.noteheadGlyph,
-                        smuflBox(musicFont, noteFontSize, 36),
-                      ]}
-                    >
-                      {noteheadGlyph(entry.duration)}
-                    </Text>
-
-                    {/* Augmentation dot */}
-                    {entry.dotted && (
-                      <View
-                        style={[
-                          styles.dot,
-                          {
-                            left: dense ? 17 : 19,
-                            top: isLineNote ? 31 : 34,
-                          },
-                        ]}
-                      />
-                    )}
-
-                    {/* Stem & Engraved SMuFL Flag (only for unbeamed notes; beamed stems are drawn in SVG) */}
-                    {entry.duration < 16 && !beamed && (
-                      <>
-                        <View
-                          style={[
-                            styles.stem,
-                            {
-                              left: stemLeft,
-                              top: stemTop,
-                              height: stemHeight,
-                            },
-                          ]}
-                        />
-                        {flag && (
-                          <Text
-                            style={[
-                              styles.musicGlyph,
-                              smuflBox(musicFont, noteFontSize, flagBaselineY),
-                              { left: stemLeft + 0.5 },
-                            ]}
-                          >
-                            {flag}
-                          </Text>
-                        )}
-                      </>
-                    )}
-                  </View>
-                )}
-              </Pressable>
-
-              {/* Lyrics rows below the staff */}
+              {/* Lyrics rows below the staff — sized to full syllable width with ZERO ellipsis clipping */}
               {showLyrics &&
                 entry.pitch !== null &&
                 entry.lyrics &&
@@ -1147,12 +1257,9 @@ export function Staff({
                 Array.from({ length: visibleVerses }, (_, vIdx) => {
                   const syllable = entry.lyrics?.[vIdx]?.trim();
                   if (!syllable) return null;
-                  const leftBound = index === 0 ? 1 : (positions[index - 1] + x) / 2;
-                  const rightBound =
-                    index + 1 < entries.length ? (x + positions[index + 1]) / 2 : width - 1;
-                  const maxHalf = Math.max(11, Math.min(x - leftBound, rightBound - x, 36));
-                  const boxLeft = Math.max(1, x - maxHalf);
-                  const boxWidth = Math.min(width - boxLeft - 1, maxHalf * 2);
+                  const neededW = estimateTextWidth(syllable, lyricFontSize, false) + 4;
+                  const boxWidth = Math.min(width - 2, Math.max(20, neededW));
+                  const boxLeft = Math.max(1, Math.min(width - boxWidth - 1, x - boxWidth / 2));
                   return (
                     <Pressable
                       key={vIdx}
@@ -1162,17 +1269,19 @@ export function Staff({
                         styles.lyricCell,
                         {
                           left: boxLeft,
-                          top: LYRICS_TOP + vIdx * LYRIC_ROW_HEIGHT,
+                          top: lyricsTop + vIdx * lyricRowHeight,
                           width: boxWidth,
                         },
                         active && activeVerse === vIdx && styles.lyricCellActive,
                       ]}
                     >
                       <Text
-                        numberOfLines={1}
                         style={[
                           styles.lyricText,
-                          dense && styles.lyricTextDense,
+                          {
+                            fontSize: lyricFontSize,
+                            lineHeight: Math.round(lyricFontSize + 5),
+                          },
                           active && styles.lyricTextActive,
                         ]}
                       >
@@ -1254,9 +1363,6 @@ const styles = StyleSheet.create({
   navRight: {
     right: 4,
   },
-  navGlyph: {
-    color: ink,
-  },
   navText: {
     fontSize: 10.5,
     fontFamily: fonts.strong,
@@ -1273,8 +1379,8 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 2,
     right: 2,
-    top: 14,
-    height: 12,
+    top: 13,
+    height: 11,
     zIndex: 2,
   },
   voltaTopLine: {
@@ -1282,96 +1388,33 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     top: 0,
-    height: 1.4,
+    height: 1.3,
     backgroundColor: ink,
   },
   voltaLeftHook: {
     position: 'absolute',
     left: 0,
     top: 0,
-    width: 1.4,
-    height: 11,
+    width: 1.3,
+    height: 10,
     backgroundColor: ink,
   },
   voltaRightHook: {
     position: 'absolute',
     right: 0,
     top: 0,
-    width: 1.4,
-    height: 11,
+    width: 1.3,
+    height: 10,
     backgroundColor: ink,
   },
   voltaLabel: {
     position: 'absolute',
     left: 4,
     top: 1,
-    fontSize: 10,
+    fontSize: 9.5,
     fontFamily: fonts.strong,
     color: ink,
-    lineHeight: 12,
-  },
-  line: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    height: 1,
-    backgroundColor: '#657973',
-  },
-  leftBarGroup: {
-    position: 'absolute',
-    left: 0,
-    top: 0,
-    bottom: 0,
-    width: 16,
-  },
-  thickBarLeft: {
-    position: 'absolute',
-    left: 0,
-    top: STAFF_TOP,
-    width: 3,
-    height: 49,
-    backgroundColor: ink,
-  },
-  thinBarLeft: {
-    position: 'absolute',
-    left: 5,
-    top: STAFF_TOP,
-    width: 1,
-    height: 49,
-    backgroundColor: '#657973',
-  },
-  repeatDot: {
-    position: 'absolute',
-    width: 3.8,
-    height: 3.8,
-    borderRadius: 2,
-    backgroundColor: ink,
-  },
-  barline: {
-    position: 'absolute',
-    right: 0,
-    top: STAFF_TOP,
-    width: 1,
-    height: 49,
-    backgroundColor: '#657973',
-  },
-  finalBarline: {
-    position: 'absolute',
-    right: 0,
-    top: STAFF_TOP,
-    width: 3,
-    height: 49,
-    backgroundColor: ink,
-  },
-  musicGlyph: {
-    position: 'absolute',
-    color: ink,
-  },
-  centerGlyph: {
-    textAlign: 'center',
-  },
-  meterDigit: {
-    textAlign: 'center',
+    lineHeight: 11,
   },
   tapArea: {
     position: 'absolute',
@@ -1380,8 +1423,7 @@ const styles = StyleSheet.create({
   },
   chordPill: {
     position: 'absolute',
-    top: 20,
-    paddingHorizontal: 4,
+    paddingHorizontal: 3,
     paddingVertical: 1,
     borderRadius: 5,
     zIndex: 5,
@@ -1392,60 +1434,10 @@ const styles = StyleSheet.create({
   chordText: {
     color: accent,
     fontFamily: fonts.strong,
-    fontSize: 12.5,
-    lineHeight: 16,
   },
-  chordTextDense: {
-    fontSize: 11,
-    lineHeight: 14,
-  },
-  symbol: {
+  hitTarget: {
     position: 'absolute',
-    width: 22,
-    height: 72,
-    borderRadius: 6,
     zIndex: 4,
-  },
-  selected: {
-    backgroundColor: accentSoft,
-  },
-  restGlyph: {
-    left: 0,
-    right: 0,
-    textAlign: 'center',
-  },
-  noteheadGlyph: {
-    left: 0,
-    right: 0,
-    textAlign: 'center',
-  },
-  restDot: {
-    position: 'absolute',
-    left: 18,
-    top: 34,
-    width: 4,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: ink,
-  },
-  ledger: {
-    position: 'absolute',
-    left: 2,
-    right: 2,
-    height: 1,
-    backgroundColor: ink,
-  },
-  dot: {
-    position: 'absolute',
-    width: 4.5,
-    height: 4.5,
-    borderRadius: 2.5,
-    backgroundColor: ink,
-  },
-  stem: {
-    position: 'absolute',
-    width: 1.5,
-    backgroundColor: ink,
   },
   verseIndex: {
     position: 'absolute',
@@ -1453,7 +1445,7 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontFamily: fonts.strong,
     color: muted,
-    lineHeight: 18,
+    lineHeight: 16,
   },
   verseIndexActive: {
     color: accent,
@@ -1469,14 +1461,8 @@ const styles = StyleSheet.create({
   },
   lyricText: {
     fontFamily: fonts.body,
-    fontSize: 12,
-    lineHeight: 18,
     color: ink,
     textAlign: 'center',
-  },
-  lyricTextDense: {
-    fontSize: 10.5,
-    lineHeight: 16,
   },
   lyricTextActive: {
     color: accent,

@@ -3,12 +3,14 @@ import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } fr
 import {
   BarlineEnd,
   computeHairpinSpans,
+  computeMeasureMetrics,
   effectiveKeyAtMeasure,
   formatBeatCount,
   getCarriedTiePitch,
   getMeasureSlurSegments,
   getMelismaEndIndexInMeasure,
   measureLength,
+  packMeasuresIntoRows,
   Pitch,
   samePitch,
   Score,
@@ -17,7 +19,6 @@ import {
 import {
   DEFAULT_DISPLAY_SETTINGS,
   DisplaySettings,
-  resolveMeasuresPerRow,
 } from '../services/displaySettings';
 import { LyricExtenderInfo, MeasureHairpinSegment, Staff } from '../Staff';
 import { fonts, palette } from '../theme';
@@ -44,7 +45,6 @@ function computeMeasureDerivedProps(score: Score, mIdx: number) {
   const isLastInScore = mIdx === score.measures.length - 1;
   const carriedTie = getCarriedTiePitch(score.measures, mIdx);
 
-  // Check outgoing cross-bar tie
   const lastEntry = measure.entries[measure.entries.length - 1];
   const nextFirst = nextMeasure?.entries[0];
   const outgoingTieCrossBar = Boolean(
@@ -54,7 +54,6 @@ function computeMeasureDerivedProps(score: Score, mIdx: number) {
       samePitch(lastEntry.pitch, nextFirst.pitch),
   );
 
-  // Effective barlineEnd: if next measure changes key and this bar has default barline, show double barline '||'
   let barlineEnd: BarlineEnd | undefined = measure.barlineEnd;
   if (!barlineEnd && nextMeasure?.keyChange) {
     barlineEnd = 'double';
@@ -64,7 +63,6 @@ function computeMeasureDerivedProps(score: Score, mIdx: number) {
 
   const slurSegments = getMeasureSlurSegments(score.measures, mIdx);
 
-  // Melisma lyric extender lines per entry
   const lyricExtenders: Record<number, LyricExtenderInfo> = {};
   for (let e = 0; e < measure.entries.length; e++) {
     const info = getMelismaEndIndexInMeasure(score.measures, mIdx, e);
@@ -100,10 +98,19 @@ export function ScoreSheet({
   const [containerWidth, setContainerWidth] = useState(0);
   const effectiveWidth = containerWidth > 0 ? containerWidth : Math.max(320, windowWidth - 48);
 
-  const measuresPerRow = resolveMeasuresPerRow(displaySettings.measuresPerRow, effectiveWidth);
-  const { musicFont, showChords, showLyrics } = displaySettings;
+  const { musicFont, showChords, showLyrics, staffScale } = displaySettings;
 
   const allHairpins = useMemo(() => computeHairpinSpans(score.measures), [score.measures]);
+
+  const packed = useMemo(
+    () =>
+      packMeasuresIntoRows(score, effectiveWidth, displaySettings.measuresPerRow, {
+        scale: staffScale ?? 'normal',
+        showChords,
+        showLyrics,
+      }),
+    [score, effectiveWidth, displaySettings.measuresPerRow, staffScale, showChords, showLyrics],
+  );
 
   function getHairpinsForMeasure(mIdx: number): MeasureHairpinSegment[] {
     const segs: MeasureHairpinSegment[] = [];
@@ -124,6 +131,61 @@ export function ScoreSheet({
     const isPickup = Boolean(score.pickup && activeMeasure === 0);
     const displayNum = score.pickup ? activeMeasure : activeMeasure + 1;
     const derived = computeMeasureDerivedProps(score, activeMeasure);
+    const focusStep = Math.max(5.5, packed.stepPx);
+    const focusLyricSize = Math.max(11.5, packed.lyricFontSize);
+    const focusChordSize = Math.max(12, packed.chordFontSize);
+    const focusMetrics = computeMeasureMetrics(score, activeMeasure, {
+      showClef: true,
+      showKeySignature: true,
+      showMeter: true,
+      showChords,
+      showLyrics,
+      stepPx: focusStep,
+      lyricFontSize: focusLyricSize,
+      chordFontSize: focusChordSize,
+      isLastInScore: activeMeasure === score.measures.length - 1,
+    });
+    const focusNeedsScroll = focusMetrics.minWidth > effectiveWidth - 24;
+
+    const focusStaff = (
+      <View style={focusNeedsScroll ? { width: focusMetrics.minWidth + 8 } : { width: '100%' }}>
+        <Staff
+          entries={measure.entries}
+          meter={score.meter}
+          keySignature={derived.effectiveKey}
+          verseCount={score.verseCount}
+          selectedEntry={selectedEntry}
+          activeVerse={activeVerse}
+          musicFont={musicFont}
+          stepPx={focusStep}
+          lyricFontSize={focusLyricSize}
+          chordFontSize={focusChordSize}
+          metrics={focusMetrics}
+          showChords={showChords}
+          showLyrics={showLyrics}
+          showClef
+          showKeySignature
+          showMeter
+          showVerseNumbers
+          isLastMeasure={activeMeasure === score.measures.length - 1}
+          isPickup={isPickup}
+          keyChangeLabel={measure.keyChange ? shortKeyLabel(measure.keyChange) : undefined}
+          expressionText={measure.expression}
+          barlineStart={measure.barlineStart}
+          barlineEnd={derived.barlineEnd}
+          ending={measure.ending}
+          navigation={measure.navigation}
+          carriedTiePitch={derived.carriedTie}
+          outgoingTieCrossBar={derived.outgoingTieCrossBar}
+          slurSegments={derived.slurSegments}
+          hairpinSegments={getHairpinsForMeasure(activeMeasure)}
+          lyricExtenders={derived.lyricExtenders}
+          onAdd={pitch => onAddNote?.(activeMeasure, pitch)}
+          onSelect={entryIdx => onSelectEntry?.(activeMeasure, entryIdx)}
+          onSelectChord={entryIdx => onSelectChord?.(activeMeasure, entryIdx)}
+        />
+      </View>
+    );
 
     return (
       <View style={[styles.focusCard, styles.activeHighlight]}>
@@ -150,37 +212,13 @@ export function ScoreSheet({
           </Text>
         </View>
 
-        <Staff
-          entries={measure.entries}
-          meter={score.meter}
-          keySignature={derived.effectiveKey}
-          verseCount={score.verseCount}
-          selectedEntry={selectedEntry}
-          activeVerse={activeVerse}
-          musicFont={musicFont}
-          showChords={showChords}
-          showLyrics={showLyrics}
-          showClef
-          showKeySignature
-          showMeter
-          showVerseNumbers
-          isLastMeasure={activeMeasure === score.measures.length - 1}
-          isPickup={isPickup}
-          keyChangeLabel={measure.keyChange ? shortKeyLabel(measure.keyChange) : undefined}
-          expressionText={measure.expression}
-          barlineStart={measure.barlineStart}
-          barlineEnd={derived.barlineEnd}
-          ending={measure.ending}
-          navigation={measure.navigation}
-          carriedTiePitch={derived.carriedTie}
-          outgoingTieCrossBar={derived.outgoingTieCrossBar}
-          slurSegments={derived.slurSegments}
-          hairpinSegments={getHairpinsForMeasure(activeMeasure)}
-          lyricExtenders={derived.lyricExtenders}
-          onAdd={pitch => onAddNote?.(activeMeasure, pitch)}
-          onSelect={entryIdx => onSelectEntry?.(activeMeasure, entryIdx)}
-          onSelectChord={entryIdx => onSelectChord?.(activeMeasure, entryIdx)}
-        />
+        {focusNeedsScroll ? (
+          <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator>
+            {focusStaff}
+          </ScrollView>
+        ) : (
+          focusStaff
+        )}
 
         {measure.entries.length === 0 && (
           <Text style={styles.hint}>
@@ -191,32 +229,16 @@ export function ScoreSheet({
     );
   }
 
-  // Group measures into multi-measure staff lines (2..6 measures per row)
-  const rows: number[][] = [];
-  for (let i = 0; i < score.measures.length; i += measuresPerRow) {
-    const row: number[] = [];
-    for (let j = i; j < Math.min(score.measures.length, i + measuresPerRow); j++) {
-      row.push(j);
-    }
-    rows.push(row);
-  }
-
-  const avgWidth = effectiveWidth / Math.max(1, measuresPerRow);
-  const dense = avgWidth < 155;
-  // Minimum comfortable total width per row so 3 bars fit directly on iPhone (314px <= ~350px)
-  // while 4, 5, 6 bars on small phones smoothly enable horizontal scrolling without overlapping notes.
-  const firstMin = dense ? 118 : 148;
-  const otherMin = dense ? 92 : 116;
-  const minRowWidth = firstMin + Math.max(0, measuresPerRow - 1) * otherMin;
-  const needsHorizontalScroll = minRowWidth > effectiveWidth + 2;
-  const rowWidth = needsHorizontalScroll ? minRowWidth : undefined;
+  const dense = packed.stepPx <= 5.2;
+  const rowWidth = packed.needsHorizontalScroll ? packed.contentWidth : undefined;
 
   const content = (
     <View style={[styles.sheetContainer, rowWidth ? { width: rowWidth } : undefined]}>
-      {rows.map((row, rowIdx) => (
+      {packed.rows.map((row, rowIdx) => (
         <View key={rowIdx} style={styles.systemRow}>
-          {row.map((mIdx, colIdx) => {
+          {row.measureIndices.map((mIdx, colIdx) => {
             const measure = score.measures[mIdx];
+            const mMetrics = row.metrics[colIdx];
             const isFirstInRow = colIdx === 0;
             const isFirstInScore = mIdx === 0;
             const isLastInScore = mIdx === score.measures.length - 1;
@@ -226,12 +248,8 @@ export function ScoreSheet({
             const derived = computeMeasureDerivedProps(score, mIdx);
             const hasMidKeyChange = Boolean(measure.keyChange && !isFirstInScore);
 
-            // First measure in each line (or mid-song keyChange measure) gets extra flex weight for key signature
-            const flexWeight = isFirstInRow
-              ? dense ? 1.32 : 1.45
-              : hasMidKeyChange
-                ? 1.24
-                : 1;
+            // Proportional elastic flex weight based on each measure's true note + lyric width!
+            const flexWeight = Math.max(48, mMetrics.minWidth);
 
             return (
               <Pressable
@@ -252,6 +270,10 @@ export function ScoreSheet({
                   selectedEntry={isActive ? selectedEntry : null}
                   activeVerse={activeVerse}
                   musicFont={musicFont}
+                  stepPx={packed.stepPx}
+                  lyricFontSize={packed.lyricFontSize}
+                  chordFontSize={packed.chordFontSize}
+                  metrics={mMetrics}
                   showChords={showChords}
                   showLyrics={showLyrics}
                   showClef={isFirstInRow}
@@ -307,7 +329,7 @@ export function ScoreSheet({
         }
       }}
     >
-      {needsHorizontalScroll ? (
+      {packed.needsHorizontalScroll ? (
         <ScrollView
           horizontal
           nestedScrollEnabled

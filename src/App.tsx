@@ -832,7 +832,7 @@ function Editor({
                   <Button
                     label={
                       displaySettings.measuresPerRow === 'auto'
-                        ? `Hiển thị: ${activeBarsPerRow} ô`
+                        ? 'Hiển thị: Tự động'
                         : `Hiển thị: ${displaySettings.measuresPerRow} ô`
                     }
                     compact

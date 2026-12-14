@@ -3,17 +3,16 @@ import {
   computeHairpinSpans,
   computeTupletBrackets,
 } from './beaming';
+import { computeMeasureMetrics, layoutPositionsForWidth } from './layout';
 import {
   computeDisplayedAccidentals,
   effectiveKeyAtMeasure,
-  entryTicks,
   FLAT_TREBLE_STEPS,
   getCarriedTiePitch,
   getMeasureSlurSegments,
   getMelismaEndIndexInMeasure,
   keyLabel,
   meterParts,
-  meterTicks,
   samePitch,
   SHARP_TREBLE_STEPS,
   shortKeyLabel,
@@ -321,7 +320,21 @@ function renderSystemRowSvg(
   const prefixWidth = clefWidth + keyWidth + meterWidth + 14;
 
   const remainingWidth = SVG_WIDTH - 20 - prefixWidth;
-  const perBarBase = remainingWidth / rowIndices.length;
+  const rowBarMetrics = rowIndices.map((mIdx, col) =>
+    computeMeasureMetrics(score, mIdx, {
+      showClef: false,
+      showKeySignature: col > 0 && Boolean(score.measures[mIdx]?.keyChange),
+      showMeter: false,
+      showChords,
+      showLyrics,
+      stepPx: STEP,
+      lyricFontSize: 11.5,
+      chordFontSize: 12.5,
+      isLastInScore: mIdx === score.measures.length - 1,
+    }),
+  );
+  const sumBarMin = rowBarMetrics.reduce((s, m) => s + m.minWidth, 0) || 1;
+  const barWidths = rowBarMetrics.map(m => (remainingWidth * m.minWidth) / sumBarMin);
   const allHairpins = computeHairpinSpans(score.measures);
 
   const elements: string[] = [];
@@ -366,20 +379,21 @@ function renderSystemRowSvg(
   }
 
   let cursorX = 10 + prefixWidth;
-  const totalCapacity = meterTicks(score.meter);
 
   for (let col = 0; col < rowIndices.length; col++) {
     const mIdx = rowIndices[col];
     const measure = score.measures[mIdx];
     const nextMeasure = score.measures[mIdx + 1];
+    const mMetrics = rowBarMetrics[col];
+    const barW = barWidths[col];
     const effectiveKey = effectiveKeyAtMeasure(score, mIdx);
     const barLeftEdge = col === 0 ? 10 + prefixWidth : cursorX;
-    const barEndX = 10 + prefixWidth + (col + 1) * perBarBase;
+    const barEndX = barLeftEdge + barW;
     const isLastInScore = mIdx === score.measures.length - 1;
     const isPickup = Boolean(score.pickup && mIdx === 0);
     const displayNum = score.pickup ? mIdx : mIdx + 1;
 
-    let barContentStartX = col === 0 ? barLeftEdge : barLeftEdge + 12;
+    let barContentStartX = col === 0 ? barLeftEdge : barLeftEdge + 8;
 
     // Left repeat barline (|:)
     if (measure.barlineStart === 'repeat-start') {
@@ -462,21 +476,13 @@ function renderSystemRowSvg(
     const effectiveBarEnd: BarlineEnd =
       measure.barlineEnd ??
       (nextMeasure?.keyChange ? 'double' : isLastInScore ? 'final' : 'single');
-    const rightPad =
-      effectiveBarEnd === 'repeat-both' ? 18 : effectiveBarEnd !== 'single' ? 14 : 9;
 
-    const noteArea = Math.max(18, barEndX - barContentStartX - rightPad);
-    const usedTicks = measure.entries.reduce((sum, e) => sum + entryTicks(e), 0);
-    const denom = isPickup && usedTicks > 0 ? Math.max(usedTicks, 4) : totalCapacity;
     const carriedTie = getCarriedTiePitch(score.measures, mIdx);
     const displayedAccs = computeDisplayedAccidentals(measure.entries, effectiveKey.fifths, carriedTie);
 
-    const xs: number[] = [];
-    let elapsed = 0;
-    for (const entry of measure.entries) {
-      xs.push(barContentStartX + (noteArea * elapsed) / denom);
-      elapsed += entryTicks(entry);
-    }
+    // Elastic lyrics-aware note X positions inside [barLeftEdge, barEndX]
+    const localXs = layoutPositionsForWidth(mMetrics, barW);
+    const xs = localXs.map(lx => barLeftEdge + lx);
 
     // Auto-beaming & Tuplet brackets
     const beamGroups = computeBeamGroups(measure.entries, score.meter);
@@ -573,17 +579,21 @@ function renderSystemRowSvg(
       }
     }
 
-    // Incoming cross-bar tie half-arc
-    if (carriedTie && measure.entries[0]?.pitch) {
+    // Incoming cross-bar tie half-arc (smooth proportional arch)
+    if (carriedTie && measure.entries[0]?.pitch && xs[0] !== undefined) {
       const y = pitchY(measure.entries[0].pitch.step);
       const below = measure.entries[0].pitch.step < 6;
       const ty = below ? y + 6 : y - 6;
-      const ctrlY = below ? ty + 6 : ty - 6;
       const tx2 = xs[0] - 5;
-      const tx1 = Math.max(barLeftEdge + 2, tx2 - 14);
-      elements.push(
-        `<path d="M${tx1} ${ty} Q${(tx1 + tx2) / 2} ${ctrlY} ${tx2} ${ty}" fill="none" stroke="#172f2b" stroke-width="1.5" stroke-linecap="round"/>`,
-      );
+      const tx1 = Math.max(barLeftEdge + 1, tx2 - Math.min(18, Math.max(8, tx2 - barLeftEdge - 1)));
+      const span = tx2 - tx1;
+      if (span >= 4) {
+        const arch = Math.min(6.5, Math.max(2.2, span * 0.25));
+        const ctrlY = below ? ty + arch : ty - arch;
+        elements.push(
+          `<path d="M${tx1} ${ty} Q${(tx1 + tx2) / 2} ${ctrlY} ${tx2} ${ty}" fill="none" stroke="#172f2b" stroke-width="1.5" stroke-linecap="round"/>`,
+        );
+      }
     }
 
     // Slur segments
@@ -659,18 +669,22 @@ function renderSystemRowSvg(
         );
       }
 
-      // Tie arc (intra-bar & cross-bar)
+      // Tie arc (intra-bar & cross-bar with smooth proportional arch)
       const isLastEntry = i === measure.entries.length - 1;
       const connectsIntra = !isLastEntry && samePitch(entry.pitch, measure.entries[i + 1]?.pitch);
       const connectsCross = isLastEntry && Boolean(nextMeasure?.entries[0]?.pitch && samePitch(entry.pitch, nextMeasure.entries[0].pitch));
       if (entry.tieToNext && entry.pitch && (connectsIntra || connectsCross || isLastEntry)) {
         const ty = stemUp ? y + 6 : y - 6;
-        const ctrlY = stemUp ? ty + 8 : ty - 8;
         const tx1 = x + 5;
-        const tx2 = connectsIntra ? Math.max(tx1 + 8, nextX - 5) : barEndX - 1;
-        elements.push(
-          `<path d="M${tx1} ${ty} Q${(tx1 + tx2) / 2} ${ctrlY} ${tx2} ${ty}" fill="none" stroke="#172f2b" stroke-width="1.5" stroke-linecap="round"/>`,
-        );
+        const tx2 = connectsIntra ? Math.max(tx1 + 6, nextX - 5) : barEndX - 1;
+        const span = tx2 - tx1;
+        if (span >= 4) {
+          const arch = Math.min(8.5, Math.max(2.2, span * 0.24));
+          const ctrlY = stemUp ? ty + arch : ty - arch;
+          elements.push(
+            `<path d="M${tx1} ${ty} Q${(tx1 + tx2) / 2} ${ctrlY} ${tx2} ${ty}" fill="none" stroke="#172f2b" stroke-width="1.5" stroke-linecap="round"/>`,
+          );
+        }
       }
 
       // Lyrics + melisma extender lines
