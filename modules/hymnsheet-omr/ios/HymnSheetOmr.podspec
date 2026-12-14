@@ -16,5 +16,6 @@ Pod::Spec.new do |s|
   s.vendored_frameworks = 'Frameworks/onnxruntime.xcframework'
   s.libraries = 'c++'
   s.frameworks = 'Foundation', 'Accelerate', 'CoreML', 'PDFKit', 'Vision', 'CoreGraphics', 'UIKit', 'Compression'
-  s.source_files = '**/*.{h,m,mm,swift}'
+  s.source_files = '*.{h,m,mm,swift}'
+  s.exclude_files = 'Frameworks/**/*'
 end
