@@ -40,6 +40,36 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
+      - name: Select Xcode 26+ (Swift 6.2+)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app || true
+          XCODE_APP=$(node -e '
+            const fs = require("fs");
+            const all = fs.readdirSync("/Applications").filter((n) => /^Xcode_26.*\.app$/.test(n));
+            const stable = all.filter((n) => /^Xcode_26(\.\d+)*\.app$/.test(n));
+            const list = stable.length ? stable : all;
+            list.sort((a, b) => {
+              const pa = (a.match(/\d+/g) || []).map(Number);
+              const pb = (b.match(/\d+/g) || []).map(Number);
+              for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+                if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+              }
+              return a.localeCompare(b);
+            });
+            if (list.length) console.log("/Applications/" + list[list.length - 1]);
+          ')
+          if [ -z "$XCODE_APP" ]; then
+            echo "No Xcode 26.x installation found in /Applications!" >&2
+            exit 1
+          fi
+          echo "Using Xcode: ${XCODE_APP}"
+          sudo xcode-select -s "${XCODE_APP}/Contents/Developer"
+          echo "DEVELOPER_DIR=${XCODE_APP}/Contents/Developer" >> "$GITHUB_ENV"
+          xcodebuild -version
+          swift --version
+
       - name: Install dependencies
         run: npm ci
 
