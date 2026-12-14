@@ -14,8 +14,8 @@ Pod::Spec.new do |s|
   s.dependency 'ExpoModulesCore'
 
   s.vendored_frameworks = 'Frameworks/onnxruntime.xcframework'
-  s.libraries = 'c++'
-  s.frameworks = 'Foundation', 'Accelerate', 'CoreML', 'PDFKit', 'Vision', 'CoreGraphics', 'UIKit', 'Compression'
+  s.libraries = 'c++', 'compression'
+  s.frameworks = 'Foundation', 'Accelerate', 'CoreML', 'PDFKit', 'Vision', 'CoreGraphics', 'UIKit'
   s.source_files = '*.{h,m,mm,swift}'
   s.exclude_files = 'Frameworks/**/*'
   s.pod_target_xcconfig = {
