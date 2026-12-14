@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   computeDisplayedAccidentals,
   defaultAlterForStep,
@@ -177,7 +177,10 @@ export function Staff({
                 styles.keyAccidental,
                 {
                   left: keyStart + idx * keySpacing,
-                  top: y - (fifths > 0 ? 17 : 18),
+                  top:
+                    Platform.OS === 'web'
+                      ? y - (fifths > 0 ? 17 : 18)
+                      : y - 49,
                 },
               ]}
             >
@@ -475,11 +478,11 @@ const styles = StyleSheet.create({
   clef: {
     position: 'absolute',
     left: 4,
-    top: STAFF_TOP - 4,
+    top: Platform.OS === 'web' ? STAFF_TOP - 4 : STAFF_TOP + 36 - 89,
     color: ink,
     fontFamily: 'Bravura',
     fontSize: 44,
-    lineHeight: 74,
+    lineHeight: Platform.OS === 'web' ? 74 : 178,
     includeFontPadding: false,
   },
   keyAccidental: {
@@ -487,7 +490,7 @@ const styles = StyleSheet.create({
     color: ink,
     fontFamily: 'Bravura',
     fontSize: 24,
-    lineHeight: 34,
+    lineHeight: Platform.OS === 'web' ? 34 : 98,
     includeFontPadding: false,
   },
   meter: {
@@ -536,10 +539,10 @@ const styles = StyleSheet.create({
     position: 'absolute',
     color: ink,
     width: 20,
-    top: 14,
+    top: Platform.OS === 'web' ? 14 : 36 - 73,
     textAlign: 'center',
     fontSize: 36,
-    lineHeight: 48,
+    lineHeight: Platform.OS === 'web' ? 48 : 146,
     fontFamily: 'Bravura',
     includeFontPadding: false,
   },
@@ -555,15 +558,15 @@ const styles = StyleSheet.create({
   noteAccidental: {
     position: 'absolute',
     left: -12,
-    top: 19,
+    top: Platform.OS === 'web' ? 19 : 36 - 47,
     color: ink,
     fontFamily: 'Bravura',
     fontSize: 23,
-    lineHeight: 34,
+    lineHeight: Platform.OS === 'web' ? 34 : 94,
     includeFontPadding: false,
   },
   noteAccidentalFlat: {
-    top: 18,
+    top: Platform.OS === 'web' ? 18 : 36 - 47,
   },
   ledger: {
     position: 'absolute',

@@ -23,7 +23,7 @@ import { ExportModal } from './components/ExportModal';
 import { FixedFunctionBar, InspectorTab } from './components/FixedFunctionBar';
 import { LyricsPanel } from './components/LyricsPanel';
 import { NoteInspector } from './components/NoteInspector';
-import { ScanModal } from './components/ScanModal';
+import { ScanScreen } from './components/ScanScreen';
 import { ScoreSheet, SheetViewMode } from './components/ScoreSheet';
 import { SettingsModal } from './components/SettingsModal';
 import { TransposeBar } from './components/TransposeBar';
@@ -162,6 +162,19 @@ function Workspace() {
     if (activeId === id) setActiveId(null);
   }
 
+  if (scanOpen) {
+    return (
+      <View style={styles.workspace}>
+        <ScanScreen
+          canAppendToActive={Boolean(score)}
+          onCreateNew={importNewScore}
+          onAppendMeasures={appendScannedMeasures}
+          onClose={() => setScanOpen(false)}
+        />
+      </View>
+    );
+  }
+
   return (
     <View style={styles.workspace}>
       {/* Fixed Top Navigation Header */}
@@ -284,14 +297,6 @@ function Workspace() {
           </View>
         </ScrollView>
       )}
-
-      <ScanModal
-        visible={scanOpen}
-        canAppendToActive={Boolean(score)}
-        onCreateNew={importNewScore}
-        onAppendMeasures={appendScannedMeasures}
-        onClose={() => setScanOpen(false)}
-      />
 
       <SettingsModal visible={settingsOpen} onClose={() => setSettingsOpen(false)} />
 

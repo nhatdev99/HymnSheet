@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
-  Modal,
+  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -41,7 +41,6 @@ import { Button } from './Button';
 import { ScoreSheet } from './ScoreSheet';
 
 type Props = {
-  visible: boolean;
   canAppendToActive: boolean;
   onCreateNew: (score: Score) => void;
   onAppendMeasures?: (score: Score) => void;
@@ -72,8 +71,7 @@ async function uriToBase64(uri: string): Promise<{ base64: string; mimeType: str
   return { base64, mimeType };
 }
 
-export function ScanModal({
-  visible,
+export function ScanScreen({
   canAppendToActive,
   onCreateNew,
   onAppendMeasures,
@@ -99,31 +97,37 @@ export function ScanModal({
   const downloadAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    if (!visible) return;
     if (nativeSupported) {
       getOfflinePackStatus()
-        .then(status => {
-          setPackStatus(status);
-        })
+        .then(setPackStatus)
         .catch(() => {});
     }
-  }, [visible, nativeSupported]);
+    return () => {
+      abortRef.current?.abort();
+      downloadAbortRef.current?.abort();
+    };
+  }, [nativeSupported]);
 
-  function resetAndClose() {
+  function handleExit() {
     abortRef.current?.abort();
     abortRef.current = null;
     downloadAbortRef.current?.abort();
     downloadAbortRef.current = null;
-    setDownloadingPack(false);
-    setDownloadProgress(null);
-    setStage('pick');
-    setProgressText('');
-    setError('');
-    setJsonInput('');
-    setPdfPages([]);
-    setSelectedPdfPages([]);
-    setResult(null);
     onClose();
+  }
+
+  function handleBackButton() {
+    setError('');
+    if (stage === 'pick') {
+      handleExit();
+    } else if (stage === 'scanning') {
+      abortRef.current?.abort();
+      setStage(pdfPages.length > 0 ? 'pdf-pages' : 'pick');
+    } else if (stage === 'review' && pdfPages.length > 0) {
+      setStage('pdf-pages');
+    } else {
+      setStage('pick');
+    }
   }
 
   async function handleDownloadPack() {
@@ -196,6 +200,7 @@ export function ScanModal({
     fallbackTitle?: string;
   }) {
     setError('');
+    setPdfPages([]);
     setStage('scanning');
     setProgressText(
       scanMode === 'on-device' && nativeSupported
@@ -373,6 +378,7 @@ export function ScanModal({
 
   async function handleImportMusicXml() {
     setError('');
+    setPdfPages([]);
     try {
       const picked = await DocumentPicker.getDocumentAsync({
         type: ['application/xml', 'text/xml', '*/*'],
@@ -395,6 +401,7 @@ export function ScanModal({
 
   async function handleImportJsonFile() {
     setError('');
+    setPdfPages([]);
     try {
       const picked = await DocumentPicker.getDocumentAsync({
         type: ['application/json', 'text/plain', '*/*'],
@@ -417,6 +424,7 @@ export function ScanModal({
 
   function handleParsePastedJson() {
     setError('');
+    setPdfPages([]);
     try {
       const parsed = parseJsonToScore(jsonInput);
       setResult(parsed);
@@ -442,431 +450,492 @@ export function ScanModal({
   const onDeviceNeedsDownload =
     nativeSupported && scanMode === 'on-device' && packStatus !== null && !packStatus.installed;
 
+  const screenTitle =
+    stage === 'review'
+      ? 'Xem trước bản nhạc'
+      : stage === 'paste-json'
+        ? 'Nhập từ nội dung .json'
+        : stage === 'pdf-pages'
+          ? 'Chọn trang .pdf để nhận diện'
+          : 'Quét & Nhập bản nhạc';
+
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={resetAndClose}>
-      <Pressable style={styles.backdrop} onPress={resetAndClose}>
-        <Pressable style={styles.card} onPress={e => e.stopPropagation()}>
-          <View style={styles.header}>
-            <Text style={styles.title}>
-              {stage === 'review'
-                ? 'Xem trước bản nhạc'
-                : stage === 'paste-json'
-                  ? 'Nhập từ nội dung .json'
-                  : stage === 'pdf-pages'
-                    ? 'Chọn trang .pdf để nhận diện'
-                    : 'Quét & Nhập bản nhạc'}
-            </Text>
-            <Button label="Đóng" tone="ghost" compact onPress={resetAndClose} />
-          </View>
+    <KeyboardAvoidingView
+      style={styles.screen}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      {/* Dedicated Top Header */}
+      <View style={styles.topBar}>
+        <View style={styles.topBarInner}>
+          <Button
+            label={stage === 'pick' ? '‹ Quay lại' : '‹ Trở về'}
+            tone="ghost"
+            compact
+            onPress={handleBackButton}
+          />
+          <Text numberOfLines={1} style={styles.topBarTitle}>
+            {screenTitle}
+          </Text>
+          {stage !== 'pick' ? (
+            <Button label="Đóng" tone="ghost" compact onPress={handleExit} />
+          ) : (
+            <View style={styles.topBarSpacer} />
+          )}
+        </View>
+      </View>
 
-          {stage === 'pick' && (
-            <ScrollView contentContainerStyle={styles.body}>
-              <Text style={styles.hint}>
-                Chụp ảnh bản nhạc, chọn tệp .pdf nhiều trang hoặc nhập trực tiếp tệp .json / .xml,
-                rồi xem trước trước khi lưu vào thư viện.
-              </Text>
+      {/* Main Scrollable Content */}
+      {stage === 'scanning' ? (
+        <View style={styles.loadingScreen}>
+          <ActivityIndicator size="large" color={p.accent} />
+          <Text style={styles.loadingText}>{progressText}</Text>
+          <Button label="Hủy" danger compact onPress={handleBackButton} />
+        </View>
+      ) : (
+        <ScrollView
+          style={styles.scroll}
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator
+        >
+          <View style={styles.pageInner}>
+            {stage === 'pick' && (
+              <View style={styles.card}>
+                <Text style={styles.hint}>
+                  Chụp ảnh bản nhạc, chọn tệp .pdf nhiều trang hoặc nhập trực tiếp tệp .json / .xml,
+                  rồi xem trước toàn bộ bản nhạc trước khi lưu vào thư viện.
+                </Text>
 
-              {nativeSupported && (
-                <View style={styles.modeCard}>
-                  <Text style={styles.label}>Chế độ nhận diện ảnh & tệp .pdf</Text>
-                  <View style={styles.modeRow}>
-                    <Button
-                      label="Trên máy (không cần mạng)"
-                      compact
-                      selected={scanMode === 'on-device'}
-                      onPress={() => {
-                        setError('');
-                        setScanMode('on-device');
-                      }}
-                    />
-                    <Button
-                      label="Qua mạng"
-                      compact
-                      selected={scanMode === 'online'}
-                      onPress={() => {
-                        setError('');
-                        setScanMode('online');
-                      }}
-                    />
-                  </View>
-
-                  {onDeviceNeedsDownload && (
-                    <View style={styles.downloadBanner}>
-                      <Text style={styles.downloadHint}>
-                        Cần tải 1 lần gói nhận diện (~{packStatus.estimatedDownloadMb} MB) để quét
-                        bản nhạc ngay trên máy mà không cần mạng.
-                      </Text>
-                      {downloadingPack && downloadProgress ? (
-                        <View style={styles.progressWrap}>
-                          <View style={styles.progressTrack}>
-                            <View
-                              style={[
-                                styles.progressFill,
-                                { width: `${Math.max(4, downloadProgress.percent)}%` },
-                              ]}
-                            />
-                          </View>
-                          <View style={styles.progressFooter}>
-                            <Text style={styles.progressLabel}>
-                              {downloadProgress.label} ({downloadProgress.percent}%)
-                            </Text>
-                            <Button
-                              label="Hủy"
-                              danger
-                              compact
-                              onPress={() => {
-                                downloadAbortRef.current?.abort();
-                                setDownloadingPack(false);
-                                setDownloadProgress(null);
-                              }}
-                            />
-                          </View>
-                        </View>
-                      ) : (
-                        <Button
-                          label={`Tải gói nhận diện (~${packStatus.estimatedDownloadMb} MB)`}
-                          tone="primary"
-                          compact
-                          onPress={handleDownloadPack}
-                        />
-                      )}
+                {nativeSupported && (
+                  <View style={styles.modeCard}>
+                    <Text style={styles.label}>Chế độ nhận diện ảnh & tệp .pdf</Text>
+                    <View style={styles.modeRow}>
+                      <Button
+                        label="Trên máy (không cần mạng)"
+                        compact
+                        selected={scanMode === 'on-device'}
+                        onPress={() => {
+                          setError('');
+                          setScanMode('on-device');
+                        }}
+                      />
+                      <Button
+                        label="Qua mạng"
+                        compact
+                        selected={scanMode === 'online'}
+                        onPress={() => {
+                          setError('');
+                          setScanMode('online');
+                        }}
+                      />
                     </View>
-                  )}
-                </View>
-              )}
 
-              <View style={styles.actionGrid}>
-                {Platform.OS !== 'web' && (
+                    {onDeviceNeedsDownload && (
+                      <View style={styles.downloadBanner}>
+                        <Text style={styles.downloadHint}>
+                          Cần tải 1 lần gói nhận diện (~{packStatus.estimatedDownloadMb} MB) để quét
+                          bản nhạc ngay trên máy mà không cần mạng.
+                        </Text>
+                        {downloadingPack && downloadProgress ? (
+                          <View style={styles.progressWrap}>
+                            <View style={styles.progressTrack}>
+                              <View
+                                style={[
+                                  styles.progressFill,
+                                  { width: `${Math.max(4, downloadProgress.percent)}%` },
+                                ]}
+                              />
+                            </View>
+                            <View style={styles.progressFooter}>
+                              <Text style={styles.progressLabel}>
+                                {downloadProgress.label} ({downloadProgress.percent}%)
+                              </Text>
+                              <Button
+                                label="Hủy"
+                                danger
+                                compact
+                                onPress={() => {
+                                  downloadAbortRef.current?.abort();
+                                  setDownloadingPack(false);
+                                  setDownloadProgress(null);
+                                }}
+                              />
+                            </View>
+                          </View>
+                        ) : (
+                          <Button
+                            label={`Tải gói nhận diện (~${packStatus.estimatedDownloadMb} MB)`}
+                            tone="primary"
+                            compact
+                            onPress={handleDownloadPack}
+                          />
+                        )}
+                      </View>
+                    )}
+                  </View>
+                )}
+
+                <View style={styles.actionGrid}>
+                  {Platform.OS !== 'web' && (
+                    <Button
+                      label="Chụp ảnh bản nhạc"
+                      tone="primary"
+                      disabled={onDeviceNeedsDownload || downloadingPack}
+                      onPress={() => handlePickImage(true)}
+                    />
+                  )}
                   <Button
-                    label="Chụp ảnh bản nhạc"
+                    label="Chọn ảnh bản nhạc (.jpg / .png)"
                     tone="primary"
                     disabled={onDeviceNeedsDownload || downloadingPack}
-                    onPress={() => handlePickImage(true)}
+                    onPress={() => handlePickImage(false)}
                   />
-                )}
-                <Button
-                  label="Chọn ảnh bản nhạc (.jpg / .png)"
-                  tone="primary"
-                  disabled={onDeviceNeedsDownload || downloadingPack}
-                  onPress={() => handlePickImage(false)}
-                />
-                {SUPPORTS_PDF_RENDER && (
+                  {SUPPORTS_PDF_RENDER && (
+                    <Button
+                      label="Chọn tệp .pdf (tách từng trang)"
+                      disabled={onDeviceNeedsDownload || downloadingPack}
+                      onPress={handlePickPdf}
+                    />
+                  )}
+
+                  <View style={styles.divider} />
+                  <Text style={styles.label}>Nhập từ tệp có sẵn</Text>
                   <Button
-                    label="Chọn tệp .pdf (tách từng trang)"
-                    disabled={onDeviceNeedsDownload || downloadingPack}
-                    onPress={handlePickPdf}
+                    label="Dán nội dung .json (kèm bản mẫu)"
+                    tone="gold"
+                    onPress={() => {
+                      setError('');
+                      setStage('paste-json');
+                    }}
                   />
-                )}
-
-                <View style={styles.divider} />
-                <Text style={styles.label}>Nhập từ tệp có sẵn</Text>
-                <Button
-                  label="Dán nội dung .json (kèm bản mẫu)"
-                  tone="gold"
-                  onPress={() => {
-                    setError('');
-                    setStage('paste-json');
-                  }}
-                />
-                <Button label="Nhập tệp sao lưu (.json)" onPress={handleImportJsonFile} />
-                <Button label="Nhập tệp nhạc (.xml)" onPress={handleImportMusicXml} />
-              </View>
-
-              {error ? (
-                <View style={styles.errorBox}>
-                  <Text style={styles.errorText}>{error}</Text>
+                  <Button label="Nhập tệp sao lưu (.json)" onPress={handleImportJsonFile} />
+                  <Button label="Nhập tệp nhạc (.xml)" onPress={handleImportMusicXml} />
                 </View>
-              ) : null}
-            </ScrollView>
-          )}
 
-          {stage === 'paste-json' && (
-            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.body}>
-              <Text style={styles.hint}>
-                Dán nội dung bản nhạc định dạng .json vào ô bên dưới, hoặc bấm “Nạp bản mẫu” để xem
-                cách viết nhanh.
-              </Text>
+                {error ? (
+                  <View style={styles.errorBox}>
+                    <Text style={styles.errorText}>{error}</Text>
+                  </View>
+                ) : null}
+              </View>
+            )}
 
-              <View style={styles.jsonToolbar}>
-                <Button
-                  label="Nạp bản mẫu"
-                  compact
-                  onPress={() => {
-                    setJsonInput(SAMPLE_SCORE_JSON);
-                    setError('');
-                  }}
-                />
-                <Button label="Chọn tệp .json" compact onPress={handleImportJsonFile} />
-                {jsonInput.length > 0 && (
+            {stage === 'paste-json' && (
+              <View style={styles.card}>
+                <Text style={styles.hint}>
+                  Dán nội dung bản nhạc định dạng .json vào ô bên dưới, hoặc bấm “Nạp bản mẫu” để
+                  xem cách viết nhanh.
+                </Text>
+
+                <View style={styles.jsonToolbar}>
                   <Button
-                    label="Xóa trắng"
-                    tone="ghost"
-                    danger
+                    label="Nạp bản mẫu"
                     compact
                     onPress={() => {
-                      setJsonInput('');
+                      setJsonInput(SAMPLE_SCORE_JSON);
                       setError('');
                     }}
                   />
-                )}
-              </View>
-
-              <TextInput
-                accessibilityLabel="Nội dung bản nhạc .json"
-                value={jsonInput}
-                onChangeText={setJsonInput}
-                placeholder="Dán nội dung tệp .json vào đây..."
-                placeholderTextColor={p.muted}
-                multiline
-                autoCapitalize="none"
-                autoCorrect={false}
-                style={styles.jsonInput}
-              />
-
-              {error ? (
-                <View style={styles.errorBox}>
-                  <Text style={styles.errorText}>{error}</Text>
-                </View>
-              ) : null}
-
-              <View style={styles.reviewActions}>
-                <Button
-                  label="‹ Quay lại"
-                  tone="ghost"
-                  compact
-                  onPress={() => {
-                    setError('');
-                    setStage('pick');
-                  }}
-                />
-                <Button
-                  label="Xem trước bản nhạc"
-                  tone="primary"
-                  compact
-                  onPress={handleParsePastedJson}
-                />
-              </View>
-            </ScrollView>
-          )}
-
-          {stage === 'pdf-pages' && (
-            <ScrollView contentContainerStyle={styles.body}>
-              <View style={styles.pdfToolbar}>
-                <Text style={styles.hint}>
-                  Chọn 1 hoặc nhiều trang để nhận diện nối tiếp thành một bản nhạc hoàn chỉnh.
-                </Text>
-                <View style={styles.modeRow}>
-                  <Button
-                    label="Chọn tất cả"
-                    compact
-                    onPress={() => setSelectedPdfPages(pdfPages.map(pg => pg.pageNumber))}
-                  />
-                  <Button label="Bỏ chọn" tone="ghost" compact onPress={() => setSelectedPdfPages([])} />
-                </View>
-              </View>
-
-              <View style={styles.pdfGrid}>
-                {pdfPages.map(page => {
-                  const isSelected = selectedPdfPages.includes(page.pageNumber);
-                  return (
-                    <Pressable
-                      key={page.pageNumber}
-                      style={[styles.pdfCard, isSelected && styles.pdfCardSelected]}
-                      onPress={() => togglePdfPage(page.pageNumber)}
-                    >
-                      <Image
-                        source={{ uri: page.previewUri }}
-                        style={styles.pdfThumb}
-                        resizeMode="contain"
-                      />
-                      <View style={styles.pdfCheckRow}>
-                        <View style={[styles.checkbox, isSelected && styles.checkboxChecked]}>
-                          {isSelected && <Text style={styles.checkboxTick}>✓</Text>}
-                        </View>
-                        <Text style={[styles.pdfLabel, isSelected && styles.pdfLabelSelected]}>
-                          Trang {page.pageNumber}
-                        </Text>
-                      </View>
-                    </Pressable>
-                  );
-                })}
-              </View>
-
-              {error ? (
-                <View style={styles.errorBox}>
-                  <Text style={styles.errorText}>{error}</Text>
-                </View>
-              ) : null}
-
-              <View style={styles.reviewActions}>
-                <Button
-                  label="‹ Quay lại"
-                  tone="ghost"
-                  compact
-                  onPress={() => {
-                    setError('');
-                    setStage('pick');
-                  }}
-                />
-                <Button
-                  label={
-                    selectedPdfPages.length > 0
-                      ? `Nhận diện ${selectedPdfPages.length} trang đã chọn`
-                      : 'Chọn trang để nhận diện'
-                  }
-                  tone="primary"
-                  compact
-                  disabled={selectedPdfPages.length === 0}
-                  onPress={runSelectedPdfPagesScan}
-                />
-              </View>
-            </ScrollView>
-          )}
-
-          {stage === 'scanning' && (
-            <View style={styles.loadingBox}>
-              <ActivityIndicator size="large" color={p.accent} />
-              <Text style={styles.loadingText}>{progressText}</Text>
-              <Button
-                label="Hủy"
-                danger
-                compact
-                onPress={() => {
-                  abortRef.current?.abort();
-                  setStage('pick');
-                }}
-              />
-            </View>
-          )}
-
-          {stage === 'review' && result && (
-            <ScrollView contentContainerStyle={styles.body}>
-              <View style={styles.reviewMetaRow}>
-                <View style={styles.reviewTitleField}>
-                  <Text style={styles.label}>Tên bản nhạc</Text>
-                  <TextInput
-                    value={result.score.title}
-                    onChangeText={title => updateDraft({ title })}
-                    style={styles.input}
-                    placeholder="Tên bản nhạc..."
-                    placeholderTextColor={p.muted}
-                  />
-                </View>
-                <View style={styles.reviewInfoCol}>
-                  <Text style={styles.label}>Giọng · Số ô</Text>
-                  <Text style={styles.summaryPill}>
-                    {keyLabel(result.score.key)} · {result.score.measures.length} ô ·{' '}
-                    {result.score.verseCount} lời
-                  </Text>
-                </View>
-              </View>
-
-              <View style={styles.meterRow}>
-                <Text style={styles.label}>Nhịp:</Text>
-                {METERS.map(m => (
-                  <Button
-                    key={m}
-                    label={m}
-                    compact
-                    selected={result.score.meter === m}
-                    onPress={() => updateDraft({ meter: m as Meter })}
-                  />
-                ))}
-              </View>
-
-              {result.warnings.length > 0 && (
-                <View style={styles.warningBox}>
-                  <Text style={styles.warningHeading}>
-                    Lưu ý cần kiểm tra ({result.warnings.length})
-                  </Text>
-                  {result.warnings.map((w, idx) => (
-                    <Text key={idx} style={styles.warningText}>
-                      • {w}
-                    </Text>
-                  ))}
-                </View>
-              )}
-
-              <View style={styles.previewWrap}>
-                <ScoreSheet
-                  score={result.score}
-                  viewMode="system"
-                  activeMeasure={0}
-                  selectedEntry={null}
-                  readOnly
-                />
-              </View>
-
-              <View style={styles.reviewActions}>
-                <Button
-                  label="Chọn nguồn khác"
-                  tone="ghost"
-                  compact
-                  onPress={() => setStage('pick')}
-                />
-                <View style={styles.reviewCtaGroup}>
-                  {canAppendToActive && onAppendMeasures && (
+                  <Button label="Chọn tệp .json" compact onPress={handleImportJsonFile} />
+                  {jsonInput.length > 0 && (
                     <Button
-                      label="+ Nối vào bản hiện tại"
+                      label="Xóa trắng"
+                      tone="ghost"
+                      danger
                       compact
                       onPress={() => {
-                        onAppendMeasures(result.score);
-                        resetAndClose();
+                        setJsonInput('');
+                        setError('');
                       }}
                     />
                   )}
-                  <Button
-                    label="Tạo bản nhạc mới"
-                    tone="primary"
-                    compact
-                    onPress={() => {
-                      onCreateNew(result.score);
-                      resetAndClose();
-                    }}
+                </View>
+
+                <TextInput
+                  accessibilityLabel="Nội dung bản nhạc .json"
+                  value={jsonInput}
+                  onChangeText={setJsonInput}
+                  placeholder="Dán nội dung tệp .json vào đây..."
+                  placeholderTextColor={p.muted}
+                  multiline
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={styles.jsonInput}
+                />
+
+                {error ? (
+                  <View style={styles.errorBox}>
+                    <Text style={styles.errorText}>{error}</Text>
+                  </View>
+                ) : null}
+              </View>
+            )}
+
+            {stage === 'pdf-pages' && (
+              <View style={styles.card}>
+                <View style={styles.pdfToolbar}>
+                  <Text style={styles.hint}>
+                    Chọn 1 hoặc nhiều trang để nhận diện nối tiếp thành một bản nhạc hoàn chỉnh.
+                  </Text>
+                  <View style={styles.modeRow}>
+                    <Button
+                      label="Chọn tất cả"
+                      compact
+                      onPress={() => setSelectedPdfPages(pdfPages.map(pg => pg.pageNumber))}
+                    />
+                    <Button
+                      label="Bỏ chọn"
+                      tone="ghost"
+                      compact
+                      onPress={() => setSelectedPdfPages([])}
+                    />
+                  </View>
+                </View>
+
+                <View style={styles.pdfGrid}>
+                  {pdfPages.map(page => {
+                    const isSelected = selectedPdfPages.includes(page.pageNumber);
+                    return (
+                      <Pressable
+                        key={page.pageNumber}
+                        style={[styles.pdfCard, isSelected && styles.pdfCardSelected]}
+                        onPress={() => togglePdfPage(page.pageNumber)}
+                      >
+                        <Image
+                          source={{ uri: page.previewUri }}
+                          style={styles.pdfThumb}
+                          resizeMode="contain"
+                        />
+                        <View style={styles.pdfCheckRow}>
+                          <View style={[styles.checkbox, isSelected && styles.checkboxChecked]}>
+                            {isSelected && <Text style={styles.checkboxTick}>✓</Text>}
+                          </View>
+                          <Text style={[styles.pdfLabel, isSelected && styles.pdfLabelSelected]}>
+                            Trang {page.pageNumber}
+                          </Text>
+                        </View>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                {error ? (
+                  <View style={styles.errorBox}>
+                    <Text style={styles.errorText}>{error}</Text>
+                  </View>
+                ) : null}
+              </View>
+            )}
+
+            {stage === 'review' && result && (
+              <View style={styles.reviewStack}>
+                <View style={styles.card}>
+                  <View style={styles.reviewMetaRow}>
+                    <View style={styles.reviewTitleField}>
+                      <Text style={styles.label}>Tên bản nhạc</Text>
+                      <TextInput
+                        value={result.score.title}
+                        onChangeText={title => updateDraft({ title })}
+                        style={styles.input}
+                        placeholder="Tên bản nhạc..."
+                        placeholderTextColor={p.muted}
+                      />
+                    </View>
+                    <View style={styles.reviewInfoCol}>
+                      <Text style={styles.label}>Giọng · Số ô</Text>
+                      <Text style={styles.summaryPill}>
+                        {keyLabel(result.score.key)} · {result.score.measures.length} ô ·{' '}
+                        {result.score.verseCount} lời
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.meterRow}>
+                    <Text style={styles.label}>Nhịp:</Text>
+                    {METERS.map(m => (
+                      <Button
+                        key={m}
+                        label={m}
+                        compact
+                        selected={result.score.meter === m}
+                        onPress={() => updateDraft({ meter: m as Meter })}
+                      />
+                    ))}
+                  </View>
+
+                  {result.warnings.length > 0 && (
+                    <View style={styles.warningBox}>
+                      <Text style={styles.warningHeading}>
+                        Lưu ý cần kiểm tra ({result.warnings.length})
+                      </Text>
+                      {result.warnings.map((w, idx) => (
+                        <Text key={idx} style={styles.warningText}>
+                          • {w}
+                        </Text>
+                      ))}
+                    </View>
+                  )}
+                </View>
+
+                <View style={styles.previewWrap}>
+                  <ScoreSheet
+                    score={result.score}
+                    viewMode="system"
+                    activeMeasure={0}
+                    selectedEntry={null}
+                    readOnly
                   />
                 </View>
               </View>
-            </ScrollView>
-          )}
-        </Pressable>
-      </Pressable>
-    </Modal>
+            )}
+          </View>
+        </ScrollView>
+      )}
+
+      {/* Pinned Bottom Action Bar (always reachable regardless of scroll length) */}
+      {stage === 'paste-json' && (
+        <View style={styles.bottomBar}>
+          <View style={styles.bottomBarInner}>
+            <Button
+              label="‹ Quay lại"
+              tone="ghost"
+              compact
+              onPress={() => {
+                setError('');
+                setStage('pick');
+              }}
+            />
+            <Button
+              label="Xem trước bản nhạc"
+              tone="primary"
+              compact
+              onPress={handleParsePastedJson}
+            />
+          </View>
+        </View>
+      )}
+
+      {stage === 'pdf-pages' && (
+        <View style={styles.bottomBar}>
+          <View style={styles.bottomBarInner}>
+            <Button
+              label="‹ Chọn nguồn khác"
+              tone="ghost"
+              compact
+              onPress={() => {
+                setError('');
+                setStage('pick');
+              }}
+            />
+            <Button
+              label={
+                selectedPdfPages.length > 0
+                  ? `Nhận diện ${selectedPdfPages.length} trang`
+                  : 'Chọn trang để nhận diện'
+              }
+              tone="primary"
+              compact
+              disabled={selectedPdfPages.length === 0}
+              onPress={runSelectedPdfPagesScan}
+            />
+          </View>
+        </View>
+      )}
+
+      {stage === 'review' && result && (
+        <View style={styles.bottomBar}>
+          <View style={styles.bottomBarInner}>
+            <Button
+              label="Chọn nguồn khác"
+              tone="ghost"
+              compact
+              onPress={() => setStage('pick')}
+            />
+            <View style={styles.bottomCtaGroup}>
+              {canAppendToActive && onAppendMeasures && (
+                <Button
+                  label="+ Nối vào bản hiện tại"
+                  compact
+                  onPress={() => {
+                    onAppendMeasures(result.score);
+                    handleExit();
+                  }}
+                />
+              )}
+              <Button
+                label="Tạo bản nhạc mới"
+                tone="primary"
+                compact
+                onPress={() => {
+                  onCreateNew(result.score);
+                  handleExit();
+                }}
+              />
+            </View>
+          </View>
+        </View>
+      )}
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
+  screen: {
     flex: 1,
-    backgroundColor: 'rgba(18, 56, 48, 0.5)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 14,
+    minHeight: 0,
+    backgroundColor: p.background,
   },
-  card: {
-    width: '100%',
-    maxWidth: 780,
-    maxHeight: '90%',
+  topBar: {
     backgroundColor: p.paper,
-    borderRadius: 20,
-    padding: 18,
-    gap: 12,
-    borderWidth: 1,
+    borderBottomWidth: 1,
     borderColor: p.border,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
   },
-  header: {
+  topBarInner: {
+    width: '100%',
+    maxWidth: 960,
+    alignSelf: 'center',
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
   },
-  title: {
+  topBarTitle: {
+    flex: 1,
+    textAlign: 'center',
     color: p.ink,
     fontFamily: fonts.display,
-    fontSize: 22,
+    fontSize: 20,
   },
-  body: {
+  topBarSpacer: {
+    width: 60,
+  },
+  scroll: {
+    flex: 1,
+    minHeight: 0,
+  },
+  scrollContent: {
+    paddingHorizontal: 14,
+    paddingTop: 14,
+    paddingBottom: 28,
+  },
+  pageInner: {
+    width: '100%',
+    maxWidth: 960,
+    alignSelf: 'center',
+  },
+  card: {
+    backgroundColor: p.paper,
+    borderRadius: 18,
+    padding: 16,
     gap: 12,
-    paddingBottom: 6,
+    borderWidth: 1,
+    borderColor: p.border,
+  },
+  reviewStack: {
+    gap: 12,
   },
   hint: {
     color: p.muted,
@@ -948,8 +1017,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   jsonInput: {
-    minHeight: 210,
-    maxHeight: 320,
+    minHeight: 260,
     backgroundColor: p.input,
     borderWidth: 1,
     borderColor: p.border,
@@ -972,17 +1040,19 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 18,
   },
-  loadingBox: {
+  loadingScreen: {
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 36,
-    gap: 14,
+    paddingHorizontal: 24,
+    gap: 16,
   },
   loadingText: {
     color: p.ink,
     fontFamily: fonts.strong,
-    fontSize: 14,
+    fontSize: 15,
     textAlign: 'center',
+    lineHeight: 22,
   },
   pdfToolbar: {
     gap: 8,
@@ -1105,20 +1175,34 @@ const styles = StyleSheet.create({
   },
   previewWrap: {
     backgroundColor: '#eaf0e7',
-    borderRadius: 14,
+    borderRadius: 16,
     padding: 10,
     borderWidth: 1,
     borderColor: p.border,
   },
-  reviewActions: {
+  bottomBar: {
+    backgroundColor: p.paper,
+    borderTopWidth: 1,
+    borderColor: '#cdd9ce',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    shadowColor: '#123830',
+    shadowOffset: { width: 0, height: -3 },
+    shadowOpacity: 0.08,
+    shadowRadius: 10,
+    elevation: 8,
+  },
+  bottomBarInner: {
+    width: '100%',
+    maxWidth: 960,
+    alignSelf: 'center',
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    marginTop: 4,
   },
-  reviewCtaGroup: {
+  bottomCtaGroup: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
