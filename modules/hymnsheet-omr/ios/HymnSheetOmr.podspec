@@ -17,7 +17,6 @@ Pod::Spec.new do |s|
   s.libraries = 'c++', 'compression'
   s.frameworks = 'Foundation', 'Accelerate', 'CoreML', 'PDFKit', 'Vision', 'CoreGraphics', 'UIKit'
   s.source_files = '*.{h,m,mm,swift}'
-  s.exclude_files = 'Frameworks/**/*'
   s.pod_target_xcconfig = {
     'HEADER_SEARCH_PATHS' => '"$(PODS_TARGET_SRCROOT)/Frameworks/onnxruntime.xcframework/ios-arm64/onnxruntime.framework/Headers" "$(PODS_TARGET_SRCROOT)/Frameworks/onnxruntime.xcframework/ios-arm64_x86_64-simulator/onnxruntime.framework/Headers"',
     'CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES' => 'YES'
