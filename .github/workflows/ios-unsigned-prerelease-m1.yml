@@ -1,0 +1,35 @@
+name: Build iOS Unsigned Pre-release (Mac M1)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tên tag pre-release (để trống sẽ tự tạo v<version>-pre.<run_number>)'
+        required: false
+        type: string
+      release_notes:
+        description: 'Ghi chú cho bản pre-release (tùy chọn)'
+        required: false
+        type: string
+      worker_url:
+        description: 'URL Cloudflare OMR Worker (để trống dùng mặc định)'
+        required: false
+        default: 'https://hymnsheet-omr-worker.thanhnhattnn.workers.dev'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-unsigned-m1-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/_ios-unsigned-build.yml
+    with:
+      runner: macos-26
+      timeout_minutes: 45
+      tag: ${{ inputs.tag }}
+      release_notes: ${{ inputs.release_notes }}
+      worker_url: ${{ inputs.worker_url }}

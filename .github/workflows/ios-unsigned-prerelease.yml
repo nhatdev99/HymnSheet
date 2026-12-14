@@ -1,4 +1,4 @@
-name: Build iOS Unsigned Pre-release
+name: Build iOS Unsigned Pre-release (Mac Intel)
 
 on:
   workflow_dispatch:
@@ -21,180 +21,15 @@ permissions:
   contents: write
 
 concurrency:
-  group: ios-unsigned-${{ github.ref }}
+  group: ios-unsigned-intel-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  build-ios-unsigned:
-    name: Build Unsigned iOS IPA
-    runs-on: macos-26-intel
-    timeout-minutes: 45
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-
-      - name: Select Xcode 26+ (Swift 6.2+)
-        shell: bash
-        run: |
-          set -euo pipefail
-          ls -d /Applications/Xcode*.app || true
-          XCODE_APP=$(node -e '
-            const fs = require("fs");
-            const all = fs.readdirSync("/Applications").filter((n) => /^Xcode_26.*\.app$/.test(n));
-            const stable = all.filter((n) => /^Xcode_26(\.\d+)*\.app$/.test(n));
-            const list = stable.length ? stable : all;
-            list.sort((a, b) => {
-              const pa = (a.match(/\d+/g) || []).map(Number);
-              const pb = (b.match(/\d+/g) || []).map(Number);
-              for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-                if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
-              }
-              return a.localeCompare(b);
-            });
-            if (list.length) console.log("/Applications/" + list[list.length - 1]);
-          ')
-          if [ -z "$XCODE_APP" ]; then
-            echo "No Xcode 26.x installation found in /Applications!" >&2
-            exit 1
-          fi
-          echo "Using Xcode: ${XCODE_APP}"
-          sudo xcode-select -s "${XCODE_APP}/Contents/Developer"
-          echo "DEVELOPER_DIR=${XCODE_APP}/Contents/Developer" >> "$GITHUB_ENV"
-          xcodebuild -version
-          swift --version
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run TypeScript typecheck & unit tests
-        run: |
-          npm run typecheck
-          npm test
-
-      - name: Resolve version, tag, and artifact names
-        id: meta
-        shell: bash
-        run: |
-          APP_VERSION=$(node -p "require('./app.json').expo.version")
-          RAW_TAG="${{ inputs.tag }}"
-          if [ -z "$RAW_TAG" ]; then
-            TAG="v${APP_VERSION}-pre.${GITHUB_RUN_NUMBER}"
-          else
-            TAG="$RAW_TAG"
-          fi
-          SAFE_TAG=$(echo "$TAG" | tr '/ ' '--')
-          IPA_NAME="HymnSheet-${SAFE_TAG}-ios-unsigned.ipa"
-          echo "version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "ipa_name=${IPA_NAME}" >> "$GITHUB_OUTPUT"
-
-      - name: Prebuild iOS native project
-        env:
-          EXPO_PUBLIC_OMR_WORKER_URL: ${{ inputs.worker_url || 'https://hymnsheet-omr-worker.thanhnhattnn.workers.dev' }}
-        run: npx expo prebuild --platform ios --clean --non-interactive --no-install
-
-      - name: Fetch official iOS ONNX Runtime xcframework
-        run: bash scripts/fetch-ios-ort.sh
-
-      - name: Install CocoaPods dependencies
-        working-directory: ios
-        run: pod install
-
-      - name: Build unsigned Release iOS app (arm64)
-        env:
-          EXPO_PUBLIC_OMR_WORKER_URL: ${{ inputs.worker_url || 'https://hymnsheet-omr-worker.thanhnhattnn.workers.dev' }}
-          RCT_NO_LAUNCH_PACKAGER: '1'
-        run: |
-          set -euo pipefail
-          WORKSPACE=$(find ios -maxdepth 1 -name "*.xcworkspace" | head -n 1)
-          if [ -z "$WORKSPACE" ]; then
-            echo "No .xcworkspace found in ios/" >&2
-            exit 1
-          fi
-          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
-          echo "Building workspace=${WORKSPACE}, scheme=${SCHEME}"
-
-          xcodebuild \
-            -workspace "$WORKSPACE" \
-            -scheme "$SCHEME" \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination "generic/platform=iOS" \
-            -derivedDataPath ios/build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" \
-            PROVISIONING_PROFILE_SPECIFIER="" \
-            build
-
-      - name: Package unsigned .ipa
-        id: package
-        shell: bash
-        run: |
-          set -euo pipefail
-          APP_PATH=$(find ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
-          if [ -z "$APP_PATH" ]; then
-            echo "Release .app bundle not found!" >&2
-            exit 1
-          fi
-          rm -rf dist_ipa
-          mkdir -p dist_ipa/Payload
-          cp -R "$APP_PATH" dist_ipa/Payload/
-          IPA_NAME="${{ steps.meta.outputs.ipa_name }}"
-          (cd dist_ipa && zip -qr "../${IPA_NAME}" Payload)
-          SHA256=$(shasum -a 256 "$IPA_NAME" | awk '{print $1}')
-          SIZE=$(du -h "$IPA_NAME" | awk '{print $1}')
-          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
-          echo "size=${SIZE}" >> "$GITHUB_OUTPUT"
-          ls -lh "$IPA_NAME"
-
-      - name: Upload unsigned IPA as workflow artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.meta.outputs.ipa_name }}
-          path: ${{ steps.meta.outputs.ipa_name }}
-          retention-days: 30
-
-      - name: Publish GitHub Pre-release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          TAG="${{ steps.meta.outputs.tag }}"
-          IPA_NAME="${{ steps.meta.outputs.ipa_name }}"
-          CUSTOM_NOTES="${{ inputs.release_notes }}"
-
-          NOTES_FILE=$(mktemp)
-          {
-            echo "## HymnSheet ${TAG} (iOS Unsigned Pre-release)"
-            echo ""
-            if [ -n "$CUSTOM_NOTES" ]; then
-              echo "$CUSTOM_NOTES"
-              echo ""
-            fi
-            echo "- **File**: \`${IPA_NAME}\` (${{ steps.package.outputs.size }})"
-            echo "- **SHA-256**: \`${{ steps.package.outputs.sha256 }}\`"
-            echo "- **Commit**: \`${GITHUB_SHA}\`"
-            echo "- **Cloudflare OMR Worker**: \`${{ inputs.worker_url || 'https://hymnsheet-omr-worker.thanhnhattnn.workers.dev' }}\`"
-            echo ""
-            echo "> Bản build này là **iOS unsigned** dùng để kiểm thử (cài đặt qua AltStore, SideStore, Sideloadly, TrollStore hoặc ký lại bằng chứng chỉ phát triển)."
-          } > "$NOTES_FILE"
-
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$IPA_NAME" --clobber
-            gh release edit "$TAG" --prerelease --notes-file "$NOTES_FILE"
-          else
-            gh release create "$TAG" "$IPA_NAME" \
-              --prerelease \
-              --target "$GITHUB_SHA" \
-              --title "HymnSheet ${TAG} (iOS Unsigned)" \
-              --notes-file "$NOTES_FILE"
-          fi
+  build:
+    uses: ./.github/workflows/_ios-unsigned-build.yml
+    with:
+      runner: macos-26-intel
+      timeout_minutes: 90
+      tag: ${{ inputs.tag }}
+      release_notes: ${{ inputs.release_notes }}
+      worker_url: ${{ inputs.worker_url }}
