@@ -26,7 +26,11 @@
       [
         "expo-font",
         {
-          "fonts": ["./assets/Bravura.otf"]
+          "fonts": [
+            "./assets/Bravura.otf",
+            "./assets/Leland.otf",
+            "./assets/Petaluma.otf"
+          ]
         }
       ],
       [

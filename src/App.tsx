@@ -42,6 +42,13 @@ import {
   readScores,
   Score,
 } from './score';
+import {
+  DEFAULT_DISPLAY_SETTINGS,
+  DisplaySettings,
+  loadDisplaySettings,
+  resolveMeasuresPerRow,
+  saveDisplaySettings,
+} from './services/displaySettings';
 import { styles } from './styles';
 import { palette } from './theme';
 
@@ -64,6 +71,8 @@ function Workspace() {
 
   const [fontReady, fontError] = useFonts({
     Bravura: require('../assets/Bravura.otf'),
+    Leland: require('../assets/Leland.otf'),
+    Petaluma: require('../assets/Petaluma.otf'),
     BeVietnamRegular: BeVietnamPro_400Regular,
     BeVietnamSemiBold: BeVietnamPro_600SemiBold,
     LoraMedium: Lora_500Medium,
@@ -78,11 +87,21 @@ function Workspace() {
   const loadedScores = useRef<Score[] | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
 
+  const [displaySettings, setDisplaySettings] = useState<DisplaySettings>(DEFAULT_DISPLAY_SETTINGS);
   const [scanOpen, setScanOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [exportTarget, setExportTarget] = useState<Score | null>(null);
 
   const score = scores?.find(item => item.id === activeId);
+
+  useEffect(() => {
+    loadDisplaySettings().then(setDisplaySettings);
+  }, []);
+
+  function handleChangeDisplaySettings(next: DisplaySettings) {
+    setDisplaySettings(next);
+    saveDisplaySettings(next).catch(() => {});
+  }
 
   useEffect(() => {
     let active = true;
@@ -167,6 +186,7 @@ function Workspace() {
       <View style={styles.workspace}>
         <ScanScreen
           canAppendToActive={Boolean(score)}
+          displaySettings={displaySettings}
           onCreateNew={importNewScore}
           onAppendMeasures={appendScannedMeasures}
           onClose={() => setScanOpen(false)}
@@ -275,8 +295,10 @@ function Workspace() {
         <Editor
           key={score.id}
           score={score}
+          displaySettings={displaySettings}
           onChange={updateScore}
           onOpenScan={() => setScanOpen(true)}
+          onOpenDisplaySettings={() => setSettingsOpen(true)}
         />
       ) : (
         <ScrollView
@@ -298,7 +320,12 @@ function Workspace() {
         </ScrollView>
       )}
 
-      <SettingsModal visible={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <SettingsModal
+        visible={settingsOpen}
+        displaySettings={displaySettings}
+        onChangeDisplaySettings={handleChangeDisplaySettings}
+        onClose={() => setSettingsOpen(false)}
+      />
 
       <ExportModal
         visible={Boolean(exportTarget)}
@@ -416,15 +443,20 @@ function Library({
 
 function Editor({
   score,
+  displaySettings,
   onChange,
   onOpenScan,
+  onOpenDisplaySettings,
 }: {
   score: Score;
+  displaySettings: DisplaySettings;
   onChange: (score: Score) => void;
   onOpenScan: () => void;
+  onOpenDisplaySettings: () => void;
 }) {
   const { width } = useWindowDimensions();
   const wide = width >= 920;
+  const activeBarsPerRow = resolveMeasuresPerRow(displaySettings.measuresPerRow, width);
 
   const [viewMode, setViewMode] = useState<SheetViewMode>('system');
   const [activeTab, setActiveTab] = useState<InspectorTab>('notes');
@@ -785,6 +817,15 @@ function Editor({
                 </Text>
                 <View style={styles.panelHeaderActions}>
                   <Button
+                    label={
+                      displaySettings.measuresPerRow === 'auto'
+                        ? `Hiển thị: ${activeBarsPerRow} ô`
+                        : `Hiển thị: ${displaySettings.measuresPerRow} ô`
+                    }
+                    compact
+                    onPress={onOpenDisplaySettings}
+                  />
+                  <Button
                     label={viewMode === 'system' ? 'Phóng to 1 ô' : 'Khuông nối tiếp'}
                     compact
                     selected={viewMode === 'focus'}
@@ -801,6 +842,7 @@ function Editor({
                 activeMeasure={safeMeasureIndex}
                 selectedEntry={entryIndex}
                 activeVerse={activeTab === 'lyrics' ? activeVerse : undefined}
+                displaySettings={displaySettings}
                 onSelectMeasure={selectMeasure}
                 onSelectEntry={selectPosition}
                 onSelectChord={selectChordPosition}

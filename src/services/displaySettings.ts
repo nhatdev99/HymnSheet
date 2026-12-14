@@ -1,0 +1,94 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+const DISPLAY_SETTINGS_KEY = 'hymnsheet:display:v1';
+
+export type MusicFontId = 'Bravura' | 'Leland' | 'Petaluma';
+export type MeasuresPerRowSetting = 'auto' | 2 | 3 | 4 | 5 | 6;
+
+export type DisplaySettings = {
+  measuresPerRow: MeasuresPerRowSetting;
+  musicFont: MusicFontId;
+  showChords: boolean;
+  showLyrics: boolean;
+};
+
+export const DEFAULT_DISPLAY_SETTINGS: DisplaySettings = {
+  measuresPerRow: 'auto',
+  musicFont: 'Bravura',
+  showChords: true,
+  showLyrics: true,
+};
+
+export const MEASURES_PER_ROW_OPTIONS: readonly {
+  value: MeasuresPerRowSetting;
+  label: string;
+}[] = [
+  { value: 'auto', label: 'Tự động' },
+  { value: 2, label: '2 ô' },
+  { value: 3, label: '3 ô' },
+  { value: 4, label: '4 ô' },
+  { value: 5, label: '5 ô' },
+  { value: 6, label: '6 ô' },
+];
+
+export const MUSIC_FONT_OPTIONS: readonly {
+  id: MusicFontId;
+  label: string;
+  subtitle: string;
+}[] = [
+  { id: 'Bravura', label: 'Bravura', subtitle: 'Nét đậm rõ, hiện đại' },
+  { id: 'Leland', label: 'Leland', subtitle: 'Thanh mảnh, cổ điển' },
+  { id: 'Petaluma', label: 'Petaluma', subtitle: 'Nét viết tay mềm mại' },
+];
+
+export function resolveMeasuresPerRow(
+  setting: MeasuresPerRowSetting,
+  containerWidth: number,
+): number {
+  if (setting !== 'auto') return setting;
+  return containerWidth >= 680 ? 4 : 3;
+}
+
+/**
+ * Exact ascender/upm ratio from each font's hhea table so native iOS/Android CoreText
+ * never clips tall musical glyphs like treble clefs, flags, or rests.
+ */
+export function musicFontAscentRatio(font: MusicFontId): number {
+  return font === 'Petaluma' ? 1.0 : 2.012;
+}
+
+export async function loadDisplaySettings(): Promise<DisplaySettings> {
+  try {
+    const raw = await AsyncStorage.getItem(DISPLAY_SETTINGS_KEY);
+    if (!raw) return DEFAULT_DISPLAY_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<DisplaySettings>;
+    const mpr = parsed.measuresPerRow;
+    const validMpr: MeasuresPerRowSetting =
+      mpr === 'auto' || mpr === 2 || mpr === 3 || mpr === 4 || mpr === 5 || mpr === 6
+        ? mpr
+        : DEFAULT_DISPLAY_SETTINGS.measuresPerRow;
+    const font = parsed.musicFont;
+    const validFont: MusicFontId =
+      font === 'Bravura' || font === 'Leland' || font === 'Petaluma'
+        ? font
+        : DEFAULT_DISPLAY_SETTINGS.musicFont;
+    return {
+      measuresPerRow: validMpr,
+      musicFont: validFont,
+      showChords:
+        typeof parsed.showChords === 'boolean'
+          ? parsed.showChords
+          : DEFAULT_DISPLAY_SETTINGS.showChords,
+      showLyrics:
+        typeof parsed.showLyrics === 'boolean'
+          ? parsed.showLyrics
+          : DEFAULT_DISPLAY_SETTINGS.showLyrics,
+    };
+  } catch {
+    return DEFAULT_DISPLAY_SETTINGS;
+  }
+}
+
+export async function saveDisplaySettings(settings: DisplaySettings): Promise<void> {
+  await AsyncStorage.setItem(DISPLAY_SETTINGS_KEY, JSON.stringify(settings));
+}

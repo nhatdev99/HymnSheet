@@ -24,6 +24,10 @@ import {
   Score,
 } from '../score';
 import {
+  DEFAULT_DISPLAY_SETTINGS,
+  DisplaySettings,
+} from '../services/displaySettings';
+import {
   downloadOfflinePack,
   getOfflinePackStatus,
   OfflineDownloadProgress,
@@ -42,6 +46,7 @@ import { ScoreSheet } from './ScoreSheet';
 
 type Props = {
   canAppendToActive: boolean;
+  displaySettings?: DisplaySettings;
   onCreateNew: (score: Score) => void;
   onAppendMeasures?: (score: Score) => void;
   onClose: () => void;
@@ -73,6 +78,7 @@ async function uriToBase64(uri: string): Promise<{ base64: string; mimeType: str
 
 export function ScanScreen({
   canAppendToActive,
+  displaySettings = DEFAULT_DISPLAY_SETTINGS,
   onCreateNew,
   onAppendMeasures,
   onClose,
@@ -783,6 +789,7 @@ export function ScanScreen({
                     viewMode="system"
                     activeMeasure={0}
                     selectedEntry={null}
+                    displaySettings={displaySettings}
                     readOnly
                   />
                 </View>

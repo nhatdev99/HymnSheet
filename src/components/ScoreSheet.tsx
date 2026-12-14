@@ -1,5 +1,5 @@
-import React from 'react';
-import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import React, { useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import {
   formatBeatCount,
   getCarriedTiePitch,
@@ -7,6 +7,11 @@ import {
   Pitch,
   Score,
 } from '../score';
+import {
+  DEFAULT_DISPLAY_SETTINGS,
+  DisplaySettings,
+  resolveMeasuresPerRow,
+} from '../services/displaySettings';
 import { Staff } from '../Staff';
 import { fonts, palette } from '../theme';
 
@@ -18,6 +23,7 @@ type Props = {
   activeMeasure: number;
   selectedEntry: number | null;
   activeVerse?: number;
+  displaySettings?: DisplaySettings;
   readOnly?: boolean;
   onSelectMeasure?: (measureIndex: number) => void;
   onSelectEntry?: (measureIndex: number, entryIndex: number) => void;
@@ -31,14 +37,19 @@ export function ScoreSheet({
   activeMeasure,
   selectedEntry,
   activeVerse,
+  displaySettings = DEFAULT_DISPLAY_SETTINGS,
   readOnly = false,
   onSelectMeasure,
   onSelectEntry,
   onSelectChord,
   onAddNote,
 }: Props) {
-  const { width } = useWindowDimensions();
-  const measuresPerRow = width >= 1040 ? 4 : width >= 680 ? 3 : width >= 520 ? 2 : 1;
+  const { width: windowWidth } = useWindowDimensions();
+  const [containerWidth, setContainerWidth] = useState(0);
+  const effectiveWidth = containerWidth > 0 ? containerWidth : Math.max(320, windowWidth - 48);
+
+  const measuresPerRow = resolveMeasuresPerRow(displaySettings.measuresPerRow, effectiveWidth);
+  const { musicFont, showChords, showLyrics } = displaySettings;
 
   if (viewMode === 'focus' && !readOnly) {
     const measure = score.measures[activeMeasure];
@@ -72,6 +83,9 @@ export function ScoreSheet({
           verseCount={score.verseCount}
           selectedEntry={selectedEntry}
           activeVerse={activeVerse}
+          musicFont={musicFont}
+          showChords={showChords}
+          showLyrics={showLyrics}
           showClef
           showKeySignature
           showMeter
@@ -93,7 +107,7 @@ export function ScoreSheet({
     );
   }
 
-  // Continuous multi-measure system rows
+  // Group measures into multi-measure staff lines (2..6 measures per row)
   const rows: number[][] = [];
   for (let i = 0; i < score.measures.length; i += measuresPerRow) {
     const row: number[] = [];
@@ -103,8 +117,18 @@ export function ScoreSheet({
     rows.push(row);
   }
 
-  return (
-    <View style={styles.sheetContainer}>
+  const avgWidth = effectiveWidth / Math.max(1, measuresPerRow);
+  const dense = avgWidth < 155;
+  // Minimum comfortable total width per row so 3 bars fit directly on iPhone (314px <= ~350px)
+  // while 4, 5, 6 bars on small phones smoothly enable horizontal scrolling without overlapping notes.
+  const firstMin = dense ? 118 : 148;
+  const otherMin = dense ? 92 : 116;
+  const minRowWidth = firstMin + Math.max(0, measuresPerRow - 1) * otherMin;
+  const needsHorizontalScroll = minRowWidth > effectiveWidth + 2;
+  const rowWidth = needsHorizontalScroll ? minRowWidth : undefined;
+
+  const content = (
+    <View style={[styles.sheetContainer, rowWidth ? { width: rowWidth } : undefined]}>
       {rows.map((row, rowIdx) => (
         <View key={rowIdx} style={styles.systemRow}>
           {row.map((mIdx, colIdx) => {
@@ -117,8 +141,8 @@ export function ScoreSheet({
             const displayNum = score.pickup ? mIdx : mIdx + 1;
             const carriedTie = getCarriedTiePitch(score.measures, mIdx);
 
-            // Give the first measure in each row extra flex weight to compensate for clef + key signature + meter
-            const flexWeight = isFirstInRow ? 1.55 : 1;
+            // First measure in each line gets slightly wider flex weight for clef + key + meter
+            const flexWeight = isFirstInRow ? (dense ? 1.32 : 1.45) : 1;
 
             return (
               <Pressable
@@ -138,6 +162,9 @@ export function ScoreSheet({
                   verseCount={score.verseCount}
                   selectedEntry={isActive ? selectedEntry : null}
                   activeVerse={activeVerse}
+                  musicFont={musicFont}
+                  showChords={showChords}
+                  showLyrics={showLyrics}
                   showClef={isFirstInRow}
                   showKeySignature={isFirstInRow}
                   showMeter={isFirstInScore}
@@ -148,6 +175,7 @@ export function ScoreSheet({
                   measureNumber={displayNum}
                   carriedTiePitch={carriedTie}
                   compact
+                  dense={dense}
                   onAdd={
                     readOnly
                       ? undefined
@@ -169,11 +197,43 @@ export function ScoreSheet({
       ))}
     </View>
   );
+
+  return (
+    <View
+      style={styles.measureContainer}
+      onLayout={e => {
+        const w = e.nativeEvent.layout.width;
+        if (w > 0 && Math.abs(w - containerWidth) > 2) {
+          setContainerWidth(w);
+        }
+      }}
+    >
+      {needsHorizontalScroll ? (
+        <ScrollView
+          horizontal
+          nestedScrollEnabled
+          showsHorizontalScrollIndicator
+          contentContainerStyle={styles.horizontalScrollContent}
+        >
+          {content}
+        </ScrollView>
+      ) : (
+        content
+      )}
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
+  measureContainer: {
+    width: '100%',
+  },
+  horizontalScrollContent: {
+    paddingBottom: 4,
+  },
   sheetContainer: {
     gap: 10,
+    width: '100%',
   },
   systemRow: {
     flexDirection: 'row',
@@ -182,9 +242,8 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     borderColor: palette.border,
-    paddingHorizontal: 6,
+    paddingHorizontal: 5,
     paddingVertical: 4,
-    overflow: 'hidden',
   },
   systemCell: {
     minWidth: 0,
@@ -222,9 +281,9 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   measureLabel: {
-    color: palette.accent,
-    fontSize: 13,
+    color: palette.ink,
     fontFamily: fonts.strong,
+    fontSize: 13,
   },
   sectionChip: {
     backgroundColor: palette.gold,
@@ -234,18 +293,19 @@ const styles = StyleSheet.create({
   },
   sectionChipText: {
     color: palette.ink,
-    fontSize: 11,
     fontFamily: fonts.strong,
+    fontSize: 11,
   },
   meta: {
     color: palette.muted,
     fontFamily: fonts.body,
-    fontSize: 13,
+    fontSize: 12,
   },
   hint: {
     color: palette.muted,
     fontFamily: fonts.body,
-    fontSize: 13,
+    fontSize: 12,
+    lineHeight: 18,
     marginTop: 4,
   },
 });

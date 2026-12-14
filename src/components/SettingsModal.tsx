@@ -1,5 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import {
+  DisplaySettings,
+  MEASURES_PER_ROW_OPTIONS,
+  MUSIC_FONT_OPTIONS,
+  musicFontAscentRatio,
+} from '../services/displaySettings';
 import {
   deleteOfflinePack,
   downloadOfflinePack,
@@ -12,6 +26,8 @@ import { Button } from './Button';
 
 type Props = {
   visible: boolean;
+  displaySettings: DisplaySettings;
+  onChangeDisplaySettings: (next: DisplaySettings) => void;
   onClose: () => void;
 };
 
@@ -20,7 +36,12 @@ function formatMb(bytes: number): string {
   return `${Math.max(1, Math.round(mb))} MB`;
 }
 
-export function SettingsModal({ visible, onClose }: Props) {
+export function SettingsModal({
+  visible,
+  displaySettings,
+  onChangeDisplaySettings,
+  onClose,
+}: Props) {
   const [pack, setPack] = useState<OfflinePackStatus | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState<OfflineDownloadProgress | null>(null);
@@ -93,82 +114,196 @@ export function SettingsModal({ visible, onClose }: Props) {
             <Button label="Đóng" tone="ghost" compact onPress={handleClose} />
           </View>
 
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>Nhận diện bản nhạc không cần mạng</Text>
-            <Text style={styles.description}>
-              Tải một lần gói nhận diện về điện thoại để quét ảnh và tệp .pdf ngay cả khi không có
-              kết nối mạng. Các bản nhạc bạn soạn luôn được lưu sẵn trên máy.
-            </Text>
+          <ScrollView contentContainerStyle={styles.scrollBody} showsVerticalScrollIndicator>
+            {/* Display settings section */}
+            <View style={styles.section}>
+              <Text style={styles.sectionTitle}>Hiển thị khuông nhạc</Text>
 
-            {!pack ? (
-              <View style={styles.loadingRow}>
-                <ActivityIndicator size="small" color={p.accent} />
-                <Text style={styles.meta}>Đang kiểm tra bộ nhớ máy…</Text>
-              </View>
-            ) : !pack.supported ? (
-              <View style={styles.infoBox}>
-                <Text style={styles.infoText}>
-                  Tính năng tải gói nhận diện về máy dành cho ứng dụng trên điện thoại. Trên trình
-                  duyệt, bạn vẫn có thể quét ảnh, tách trang tệp .pdf và nhập tệp .json / .xml bình
-                  thường.
+              <View style={styles.subGroup}>
+                <Text style={styles.label}>Số ô nhịp trên mỗi dòng khuông</Text>
+                <View style={styles.chipRow}>
+                  {MEASURES_PER_ROW_OPTIONS.map(opt => (
+                    <Button
+                      key={String(opt.value)}
+                      label={opt.label}
+                      compact
+                      selected={displaySettings.measuresPerRow === opt.value}
+                      onPress={() =>
+                        onChangeDisplaySettings({
+                          ...displaySettings,
+                          measuresPerRow: opt.value,
+                        })
+                      }
+                    />
+                  ))}
+                </View>
+                <Text style={styles.helperText}>
+                  Chế độ Tự động hiển thị 3 ô nhịp trên điện thoại và 4 ô trên màn hình lớn. Khi
+                  chọn từ 4–6 ô trên màn hình nhỏ, bạn có thể vuốt ngang mượt trên khuông nhạc.
                 </Text>
               </View>
-            ) : (
-              <View style={styles.statusCard}>
-                <View style={styles.statusRow}>
-                  <Text style={styles.label}>Trạng thái gói dữ liệu</Text>
-                  <Text style={[styles.badge, pack.installed && styles.badgeReady]}>
-                    {pack.installed
-                      ? `Đã sẵn sàng (${formatMb(pack.totalBytes)})`
-                      : `Chưa tải (~${pack.estimatedDownloadMb} MB)`}
-                  </Text>
-                </View>
 
-                {downloading && progress && (
-                  <View style={styles.progressWrap}>
-                    <View style={styles.progressTrack}>
-                      <View style={[styles.progressFill, { width: `${Math.max(4, progress.percent)}%` }]} />
-                    </View>
-                    <Text style={styles.progressLabel}>
-                      {progress.label} ({progress.percent}%)
-                    </Text>
-                  </View>
-                )}
-
-                <View style={styles.actions}>
-                  {downloading ? (
-                    <Button
-                      label="Hủy tải"
-                      danger
-                      compact
-                      onPress={() => {
-                        abortRef.current?.abort();
-                        setDownloading(false);
-                        setProgress(null);
-                      }}
-                    />
-                  ) : pack.installed ? (
-                    <Button label="Xóa gói để giải phóng bộ nhớ" danger compact onPress={handleDelete} />
-                  ) : (
-                    <Button
-                      label={`Tải gói nhận diện (~${pack.estimatedDownloadMb} MB)`}
-                      tone="primary"
-                      compact
-                      onPress={handleDownload}
-                    />
-                  )}
+              <View style={styles.subGroup}>
+                <Text style={styles.label}>Phông chữ nốt nhạc</Text>
+                <View style={styles.fontList}>
+                  {MUSIC_FONT_OPTIONS.map(opt => {
+                    const selected = displaySettings.musicFont === opt.id;
+                    const sampleSize = 24;
+                    const half = Math.ceil(sampleSize * musicFontAscentRatio(opt.id)) + 1;
+                    return (
+                      <Pressable
+                        key={opt.id}
+                        accessibilityRole="radio"
+                        accessibilityState={{ selected }}
+                        onPress={() =>
+                          onChangeDisplaySettings({
+                            ...displaySettings,
+                            musicFont: opt.id,
+                          })
+                        }
+                        style={[styles.fontCard, selected && styles.fontCardSelected]}
+                      >
+                        <View style={styles.fontPreviewBox}>
+                          <Text
+                            style={{
+                              fontFamily: opt.id,
+                              fontSize: sampleSize,
+                              lineHeight: half * 2,
+                              color: selected ? p.accent : p.ink,
+                              includeFontPadding: false,
+                            }}
+                          >
+                            {'\uE050 \uE0A4 \uE0A3'}
+                          </Text>
+                        </View>
+                        <View style={styles.fontInfo}>
+                          <Text style={[styles.fontName, selected && styles.fontNameSelected]}>
+                            {opt.label}
+                          </Text>
+                          <Text style={styles.fontSubtitle}>{opt.subtitle}</Text>
+                        </View>
+                      </Pressable>
+                    );
+                  })}
                 </View>
               </View>
-            )}
-          </View>
 
-          {notice && (
-            <View style={[styles.noticeBox, notice.kind === 'error' && styles.noticeError]}>
-              <Text style={[styles.noticeText, notice.kind === 'error' && styles.noticeTextError]}>
-                {notice.text}
-              </Text>
+              <View style={styles.subGroup}>
+                <Text style={styles.label}>Thành phần hiển thị trên bản nhạc</Text>
+                <View style={styles.chipRow}>
+                  <Button
+                    label={displaySettings.showChords ? '✓ Hiện hợp âm' : 'Ẩn hợp âm'}
+                    compact
+                    selected={displaySettings.showChords}
+                    onPress={() =>
+                      onChangeDisplaySettings({
+                        ...displaySettings,
+                        showChords: !displaySettings.showChords,
+                      })
+                    }
+                  />
+                  <Button
+                    label={displaySettings.showLyrics ? '✓ Hiện lời bài hát' : 'Ẩn lời bài hát'}
+                    compact
+                    selected={displaySettings.showLyrics}
+                    onPress={() =>
+                      onChangeDisplaySettings({
+                        ...displaySettings,
+                        showLyrics: !displaySettings.showLyrics,
+                      })
+                    }
+                  />
+                </View>
+              </View>
             </View>
-          )}
+
+            <View style={styles.divider} />
+
+            {/* On-device recognition pack section */}
+            <View style={styles.section}>
+              <Text style={styles.sectionTitle}>Nhận diện bản nhạc không cần mạng</Text>
+              <Text style={styles.description}>
+                Tải một lần gói nhận diện về điện thoại để quét ảnh và tệp .pdf ngay cả khi không có
+                kết nối mạng. Các bản nhạc bạn soạn luôn được lưu sẵn trên máy.
+              </Text>
+
+              {!pack ? (
+                <View style={styles.loadingRow}>
+                  <ActivityIndicator size="small" color={p.accent} />
+                  <Text style={styles.meta}>Đang kiểm tra bộ nhớ máy…</Text>
+                </View>
+              ) : !pack.supported ? (
+                <View style={styles.infoBox}>
+                  <Text style={styles.infoText}>
+                    Tính năng tải gói nhận diện về máy dành cho ứng dụng trên điện thoại. Trên trình
+                    duyệt, bạn vẫn có thể quét ảnh, tách trang tệp .pdf và nhập tệp .json / .xml
+                    bình thường.
+                  </Text>
+                </View>
+              ) : (
+                <View style={styles.statusCard}>
+                  <View style={styles.statusRow}>
+                    <Text style={styles.label}>Trạng thái gói dữ liệu</Text>
+                    <Text style={[styles.badge, pack.installed && styles.badgeReady]}>
+                      {pack.installed
+                        ? `Đã sẵn sàng (${formatMb(pack.totalBytes)})`
+                        : `Chưa tải (~${pack.estimatedDownloadMb} MB)`}
+                    </Text>
+                  </View>
+
+                  {downloading && progress && (
+                    <View style={styles.progressWrap}>
+                      <View style={styles.progressTrack}>
+                        <View
+                          style={[styles.progressFill, { width: `${Math.max(4, progress.percent)}%` }]}
+                        />
+                      </View>
+                      <Text style={styles.progressLabel}>
+                        {progress.label} ({progress.percent}%)
+                      </Text>
+                    </View>
+                  )}
+
+                  <View style={styles.actions}>
+                    {downloading ? (
+                      <Button
+                        label="Hủy tải"
+                        danger
+                        compact
+                        onPress={() => {
+                          abortRef.current?.abort();
+                          setDownloading(false);
+                          setProgress(null);
+                        }}
+                      />
+                    ) : pack.installed ? (
+                      <Button
+                        label="Xóa gói để giải phóng bộ nhớ"
+                        danger
+                        compact
+                        onPress={handleDelete}
+                      />
+                    ) : (
+                      <Button
+                        label={`Tải gói nhận diện (~${pack.estimatedDownloadMb} MB)`}
+                        tone="primary"
+                        compact
+                        onPress={handleDownload}
+                      />
+                    )}
+                  </View>
+                </View>
+              )}
+            </View>
+
+            {notice && (
+              <View style={[styles.noticeBox, notice.kind === 'error' && styles.noticeError]}>
+                <Text style={[styles.noticeText, notice.kind === 'error' && styles.noticeTextError]}>
+                  {notice.text}
+                </Text>
+              </View>
+            )}
+          </ScrollView>
         </Pressable>
       </Pressable>
     </Modal>
@@ -185,11 +320,12 @@ const styles = StyleSheet.create({
   },
   card: {
     width: '100%',
-    maxWidth: 480,
+    maxWidth: 500,
+    maxHeight: '88%',
     backgroundColor: p.paper,
     borderRadius: 20,
     padding: 18,
-    gap: 14,
+    gap: 12,
     borderWidth: 1,
     borderColor: p.border,
   },
@@ -204,8 +340,15 @@ const styles = StyleSheet.create({
     fontFamily: fonts.display,
     fontSize: 22,
   },
+  scrollBody: {
+    gap: 14,
+    paddingBottom: 4,
+  },
   section: {
     gap: 10,
+  },
+  subGroup: {
+    gap: 6,
   },
   sectionTitle: {
     color: p.ink,
@@ -217,6 +360,67 @@ const styles = StyleSheet.create({
     fontFamily: fonts.body,
     fontSize: 13,
     lineHeight: 20,
+  },
+  helperText: {
+    color: p.muted,
+    fontFamily: fonts.body,
+    fontSize: 12,
+    lineHeight: 18,
+  },
+  chipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  fontList: {
+    gap: 7,
+  },
+  fontCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: p.input,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderWidth: 1.5,
+    borderColor: p.border,
+  },
+  fontCardSelected: {
+    borderColor: p.accent,
+    backgroundColor: p.accentSoft,
+  },
+  fontPreviewBox: {
+    width: 68,
+    height: 44,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: p.paper,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: p.border,
+  },
+  fontInfo: {
+    flex: 1,
+    gap: 2,
+  },
+  fontName: {
+    color: p.ink,
+    fontFamily: fonts.strong,
+    fontSize: 14,
+  },
+  fontNameSelected: {
+    color: p.accent,
+  },
+  fontSubtitle: {
+    color: p.muted,
+    fontFamily: fonts.body,
+    fontSize: 12,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: p.border,
   },
   loadingRow: {
     flexDirection: 'row',

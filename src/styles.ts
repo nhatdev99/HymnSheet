@@ -35,14 +35,15 @@ export const styles = StyleSheet.create({
     backgroundColor: p.dark,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
   },
   logoText: {
     color: p.gold,
     fontSize: 22,
     fontFamily: 'Bravura',
-    lineHeight: 35,
+    lineHeight: 90,
     includeFontPadding: false,
-    transform: [{ translateY: 5 }],
+    transform: [{ translateY: 6 }],
   },
   brand: { color: p.ink, fontSize: 21, fontFamily: fonts.display, letterSpacing: -0.7 },
   savePill: {
