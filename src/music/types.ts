@@ -17,6 +17,54 @@ export type Mode = 'major' | 'minor';
 export type ChordStyle = 'basic' | 'rich';
 export type ChordDensity = '1-per-bar' | '2-per-bar';
 
+export const SLUR_MARKS = ['start', 'end'] as const;
+export type SlurMark = (typeof SLUR_MARKS)[number];
+
+export type TupletType = 3;
+
+export const ARTICULATIONS = ['staccato', 'accent', 'tenuto', 'marcato'] as const;
+export type Articulation = (typeof ARTICULATIONS)[number];
+
+export const ORNAMENTS = ['trill', 'mordent', 'turn'] as const;
+export type Ornament = (typeof ORNAMENTS)[number];
+
+export const BREATH_MARKS = ['breath', 'caesura'] as const;
+export type BreathMark = (typeof BREATH_MARKS)[number];
+
+export const DYNAMIC_LEVELS = ['pp', 'p', 'mp', 'mf', 'f', 'ff', 'sfz'] as const;
+export type DynamicLevel = (typeof DYNAMIC_LEVELS)[number];
+
+export const HAIRPIN_MARKS = ['cresc-start', 'dim-start', 'end'] as const;
+export type HairpinMark = (typeof HAIRPIN_MARKS)[number];
+
+export const BARLINE_STARTS = ['repeat-start'] as const;
+export type BarlineStart = (typeof BARLINE_STARTS)[number];
+
+export const BARLINE_ENDS = [
+  'single',
+  'double',
+  'repeat-start',
+  'repeat-end',
+  'repeat-both',
+  'final',
+] as const;
+export type BarlineEnd = (typeof BARLINE_ENDS)[number];
+
+export const VOLTA_ENDINGS = ['1', '2', '1,2'] as const;
+export type VoltaEnding = (typeof VOLTA_ENDINGS)[number];
+
+export const NAVIGATION_MARKS = [
+  'segno',
+  'coda',
+  'dc-al-fine',
+  'dc-al-coda',
+  'ds-al-fine',
+  'ds-al-coda',
+  'fine',
+  'to-coda',
+] as const;
+export type NavigationMark = (typeof NAVIGATION_MARKS)[number];
+
 export type KeySignature = {
   /** Position on the circle of fifths: -7..+7 */
   fifths: number;
@@ -35,12 +83,26 @@ export type Entry = {
   duration: BaseDuration;
   dotted?: boolean;
   tieToNext?: boolean;
+  slur?: SlurMark;
+  tuplet?: TupletType;
+  articulation?: Articulation;
+  fermata?: boolean;
+  ornament?: Ornament;
+  breathAfter?: BreathMark;
+  dynamic?: DynamicLevel;
+  hairpin?: HairpinMark;
   lyrics?: string[];
   chord?: string;
 };
 
 export type Measure = {
   section?: string;
+  keyChange?: KeySignature;
+  barlineStart?: BarlineStart;
+  barlineEnd?: BarlineEnd;
+  ending?: VoltaEnding;
+  navigation?: NavigationMark;
+  expression?: string;
   entries: Entry[];
 };
 

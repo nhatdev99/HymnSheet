@@ -2,9 +2,15 @@
   "expo": {
     "name": "HymnSheet",
     "slug": "hymnsheet",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
+    "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#123830"
+    },
     "ios": {
       "bundleIdentifier": "com.nhatdev99.hymnsheet",
       "supportsTablet": true,
@@ -15,12 +21,17 @@
     },
     "android": {
       "package": "com.nhatdev99.hymnsheet",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#123830"
+      },
       "permissions": [
         "android.permission.CAMERA"
       ]
     },
     "web": {
-      "bundler": "metro"
+      "bundler": "metro",
+      "favicon": "./assets/favicon.png"
     },
     "plugins": [
       [

@@ -1,26 +1,49 @@
 import {
+  computeBeamGroups,
+  computeHairpinSpans,
+  computeTupletBrackets,
+} from './beaming';
+import {
   computeDisplayedAccidentals,
+  effectiveKeyAtMeasure,
   entryTicks,
   FLAT_TREBLE_STEPS,
   getCarriedTiePitch,
+  getMeasureSlurSegments,
+  getMelismaEndIndexInMeasure,
   keyLabel,
   meterParts,
   meterTicks,
   samePitch,
   SHARP_TREBLE_STEPS,
+  shortKeyLabel,
 } from './theory';
-import type { Accidental, BaseDuration, Entry, Score } from './types';
+import type {
+  Accidental,
+  Articulation,
+  BarlineEnd,
+  BaseDuration,
+  BreathMark,
+  Entry,
+  NavigationMark,
+  Ornament,
+  Score,
+} from './types';
 
 export type PrintOptions = {
-  measuresPerRow?: 3 | 4;
+  measuresPerRow?: 2 | 3 | 4 | 5 | 6;
   showChords?: boolean;
   showLyrics?: boolean;
 };
 
+/** Continuous single-thread melody-wave double-note brand path (viewBox 0 0 128 128) */
+export const BRAND_LOGO_PATH =
+  'M 12 84 C 18 72, 26 73, 30 84 C 33 94, 47 95, 51 84 C 54 75, 45 69, 36 72 C 30 74, 28 80, 30 84 C 33 94, 47 95, 51 84 L 51 40 C 51 35, 54 32, 59 31 L 87 24 C 92 23, 95 26, 95 31 L 95 72 C 95 82, 83 86, 76 80 C 70 75, 73 64, 84 65 C 93 66, 98 78, 106 77 C 111 76, 114 69, 117 67';
+
 const SVG_WIDTH = 760;
-const STAFF_TOP = 58;
+const STAFF_TOP = 64;
 const STEP = 5.5;
-const LYRICS_TOP = 142;
+const LYRICS_TOP = 152;
 const LYRIC_ROW_H = 20;
 
 function esc(text: string): string {
@@ -36,7 +59,6 @@ function pitchY(step: number): number {
 }
 
 function renderTrebleClefSvg(x: number): string {
-  // Crisp vector treble clef centered on G4 line (STAFF_TOP + 33)
   const y0 = STAFF_TOP;
   return `
     <g transform="translate(${x}, ${y0 - 16}) scale(0.92)">
@@ -49,7 +71,6 @@ function renderTrebleClefSvg(x: number): string {
 
 function renderAccidentalSvg(x: number, y: number, alter: Accidental): string {
   if (alter === 1) {
-    // Sharp
     return `
       <g stroke="#172f2b" stroke-linecap="round">
         <line x1="${x - 2.5}" y1="${y - 8}" x2="${x - 2.5}" y2="${y + 8}" stroke-width="1.2"/>
@@ -60,7 +81,6 @@ function renderAccidentalSvg(x: number, y: number, alter: Accidental): string {
     `;
   }
   if (alter === -1) {
-    // Flat
     return `
       <g fill="none" stroke="#172f2b" stroke-linecap="round" stroke-linejoin="round">
         <line x1="${x - 2.5}" y1="${y - 12}" x2="${x - 2.5}" y2="${y + 4.5}" stroke-width="1.4"/>
@@ -68,7 +88,6 @@ function renderAccidentalSvg(x: number, y: number, alter: Accidental): string {
       </g>
     `;
   }
-  // Natural
   return `
     <g stroke="#172f2b" stroke-linecap="round">
       <line x1="${x - 2.5}" y1="${y - 10}" x2="${x - 2.5}" y2="${y + 4}" stroke-width="1.2"/>
@@ -105,10 +124,67 @@ function renderRestSvg(x: number, duration: BaseDuration, dotted?: boolean): str
   return shape + dot;
 }
 
+function renderArticulationSvg(x: number, y: number, art: Articulation): string {
+  switch (art) {
+    case 'staccato':
+      return `<circle cx="${x}" cy="${y}" r="1.9" fill="#172f2b"/>`;
+    case 'tenuto':
+      return `<line x1="${x - 4.5}" y1="${y}" x2="${x + 4.5}" y2="${y}" stroke="#172f2b" stroke-width="1.6" stroke-linecap="round"/>`;
+    case 'accent':
+      return `<path d="M${x - 4.5} ${y - 3} L${x + 4.5} ${y} L${x - 4.5} ${y + 3}" fill="none" stroke="#172f2b" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>`;
+    case 'marcato':
+      return `<path d="M${x - 3.5} ${y + 3.5} L${x} ${y - 4} L${x + 3.5} ${y + 3.5}" fill="none" stroke="#172f2b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>`;
+  }
+}
+
+function renderFermataSvg(x: number, y: number): string {
+  return `
+    <g>
+      <path d="M${x - 7.5} ${y} A 7.5 6.5 0 0 1 ${x + 7.5} ${y}" fill="none" stroke="#172f2b" stroke-width="1.6" stroke-linecap="round"/>
+      <circle cx="${x}" cy="${y - 1.5}" r="1.5" fill="#172f2b"/>
+    </g>
+  `;
+}
+
+function renderOrnamentSvg(x: number, y: number, orn: Ornament): string {
+  if (orn === 'trill') {
+    return `<text x="${x}" y="${y}" text-anchor="middle" font-family="Georgia, serif" font-style="italic" font-weight="700" font-size="11" fill="#172f2b">tr</text>`;
+  }
+  if (orn === 'mordent') {
+    return `<path d="M${x - 6} ${y - 2} L${x - 3} ${y - 5} L${x} ${y - 2} L${x + 3} ${y - 5} L${x + 6} ${y - 2}" fill="none" stroke="#172f2b" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><line x1="${x}" y1="${y - 7}" x2="${x}" y2="${y}" stroke="#172f2b" stroke-width="1"/>`;
+  }
+  return `<path d="M${x - 6} ${y - 1} C${x - 4} ${y - 6} ${x - 1} ${y - 6} ${x} ${y - 3} C${x + 1} ${y} ${x + 4} ${y} ${x + 6} ${y - 5}" fill="none" stroke="#172f2b" stroke-width="1.3" stroke-linecap="round"/>`;
+}
+
+function renderBreathSvg(x: number, mark: BreathMark): string {
+  const y = STAFF_TOP - 3;
+  if (mark === 'caesura') {
+    return `
+      <line x1="${x - 2}" y1="${y + 5}" x2="${x + 2}" y2="${y - 6}" stroke="#172f2b" stroke-width="1.4" stroke-linecap="round"/>
+      <line x1="${x + 1.5}" y1="${y + 5}" x2="${x + 5.5}" y2="${y - 6}" stroke="#172f2b" stroke-width="1.4" stroke-linecap="round"/>
+    `;
+  }
+  return `<text x="${x}" y="${y + 3}" font-family="Georgia, serif" font-weight="700" font-size="15" fill="#172f2b">,</text>`;
+}
+
+function renderNavLabel(nav: NavigationMark): { text: string; alignLeft: boolean } {
+  switch (nav) {
+    case 'segno': return { text: '𝄋', alignLeft: true };
+    case 'coda': return { text: '𝄌', alignLeft: true };
+    case 'fine': return { text: 'Fine', alignLeft: false };
+    case 'dc-al-fine': return { text: 'D.C. al Fine', alignLeft: false };
+    case 'dc-al-coda': return { text: 'D.C. al Coda', alignLeft: false };
+    case 'ds-al-fine': return { text: 'D.S. al Fine', alignLeft: false };
+    case 'ds-al-coda': return { text: 'D.S. al Coda', alignLeft: false };
+    case 'to-coda': return { text: 'To Coda', alignLeft: false };
+  }
+}
+
 function renderNoteSvg(
   x: number,
   entry: Entry,
   displayedAcc: Accidental | null,
+  isBeamed: boolean,
 ): string {
   if (!entry.pitch) {
     return renderRestSvg(x, entry.duration, entry.dotted);
@@ -133,28 +209,28 @@ function renderNoteSvg(
 
   // Accidental
   if (displayedAcc !== null) {
-    parts.push(renderAccidentalSvg(x - 13, y, displayedAcc));
+    parts.push(renderAccidentalSvg(x - 12.5, y, displayedAcc));
   }
 
   // Notehead
   const hollow = entry.duration >= 8;
   parts.push(
-    `<ellipse cx="${x}" cy="${y}" rx="5.6" ry="4.1" transform="rotate(-18 ${x} ${y})" fill="${hollow ? '#ffffff' : '#172f2b'}" stroke="#172f2b" stroke-width="${hollow ? '1.8' : '0.8'}"/>`,
+    `<ellipse cx="${x}" cy="${y}" rx="5.4" ry="3.9" transform="rotate(-18 ${x} ${y})" fill="${hollow ? '#ffffff' : '#172f2b'}" stroke="#172f2b" stroke-width="${hollow ? '1.8' : '0.8'}"/>`,
   );
 
   // Dot
   if (entry.dotted) {
     const onLine = Math.abs(step) % 2 === 0;
     const dotY = onLine ? y - STEP * 0.55 : y;
-    parts.push(`<circle cx="${x + 9.5}" cy="${dotY}" r="2.1" fill="#172f2b"/>`);
+    parts.push(`<circle cx="${x + 9}" cy="${dotY}" r="2.0" fill="#172f2b"/>`);
   }
 
-  // Stem & Flags
-  if (entry.duration < 16) {
+  // Stem & Flags (unbeamed only — beamed stems & beams drawn per measure)
+  if (entry.duration < 16 && !isBeamed) {
     const stemUp = step < 6;
-    const stemX = stemUp ? x + 5.1 : x - 5.1;
+    const stemX = stemUp ? x + 5.0 : x - 5.0;
     const stemY1 = stemUp ? y - 1 : y + 1;
-    const stemY2 = stemUp ? y - 28 : y + 28;
+    const stemY2 = stemUp ? y - 27 : y + 27;
     parts.push(`<line x1="${stemX}" y1="${stemY1}" x2="${stemX}" y2="${stemY2}" stroke="#172f2b" stroke-width="1.35"/>`);
 
     if (entry.duration <= 2) {
@@ -183,6 +259,48 @@ function renderNoteSvg(
   return parts.join('');
 }
 
+function renderRightBarlineSvg(barEndX: number, style: BarlineEnd): string {
+  const top = STAFF_TOP;
+  const bot = STAFF_TOP + 8 * STEP;
+  const dotY1 = STAFF_TOP + 3 * STEP;
+  const dotY2 = STAFF_TOP + 5 * STEP;
+
+  switch (style) {
+    case 'double':
+      return `
+        <line x1="${barEndX - 4}" y1="${top}" x2="${barEndX - 4}" y2="${bot}" stroke="#172f2b" stroke-width="1.1"/>
+        <line x1="${barEndX}" y1="${top}" x2="${barEndX}" y2="${bot}" stroke="#172f2b" stroke-width="1.1"/>
+      `;
+    case 'final':
+      return `
+        <line x1="${barEndX - 5}" y1="${top}" x2="${barEndX - 5}" y2="${bot}" stroke="#172f2b" stroke-width="1.2"/>
+        <line x1="${barEndX}" y1="${top}" x2="${barEndX}" y2="${bot}" stroke="#172f2b" stroke-width="3.2"/>
+      `;
+    case 'repeat-end':
+      return `
+        <circle cx="${barEndX - 10}" cy="${dotY1}" r="1.8" fill="#172f2b"/>
+        <circle cx="${barEndX - 10}" cy="${dotY2}" r="1.8" fill="#172f2b"/>
+        <line x1="${barEndX - 5}" y1="${top}" x2="${barEndX - 5}" y2="${bot}" stroke="#172f2b" stroke-width="1.2"/>
+        <line x1="${barEndX}" y1="${top}" x2="${barEndX}" y2="${bot}" stroke="#172f2b" stroke-width="3.2"/>
+      `;
+    case 'repeat-both':
+      return `
+        <circle cx="${barEndX - 13}" cy="${dotY1}" r="1.8" fill="#172f2b"/>
+        <circle cx="${barEndX - 13}" cy="${dotY2}" r="1.8" fill="#172f2b"/>
+        <line x1="${barEndX - 8}" y1="${top}" x2="${barEndX - 8}" y2="${bot}" stroke="#172f2b" stroke-width="1.1"/>
+        <line x1="${barEndX - 4}" y1="${top}" x2="${barEndX - 4}" y2="${bot}" stroke="#172f2b" stroke-width="3.0"/>
+        <line x1="${barEndX}" y1="${top}" x2="${barEndX}" y2="${bot}" stroke="#172f2b" stroke-width="1.1"/>
+      `;
+    case 'repeat-start':
+      return `
+        <line x1="${barEndX - 4}" y1="${top}" x2="${barEndX - 4}" y2="${bot}" stroke="#172f2b" stroke-width="3.0"/>
+        <line x1="${barEndX}" y1="${top}" x2="${barEndX}" y2="${bot}" stroke="#172f2b" stroke-width="1.1"/>
+      `;
+    default:
+      return `<line x1="${barEndX}" y1="${top}" x2="${barEndX}" y2="${bot}" stroke="#4e635d" stroke-width="1.1"/>`;
+  }
+}
+
 function renderSystemRowSvg(
   score: Score,
   rowIndices: number[],
@@ -190,20 +308,21 @@ function renderSystemRowSvg(
   showLyrics: boolean,
 ): string {
   const visibleVerses = showLyrics ? Math.max(1, Math.min(4, score.verseCount)) : 0;
-  const svgHeight = showLyrics ? LYRICS_TOP + visibleVerses * LYRIC_ROW_H + 10 : STAFF_TOP + 68;
+  const svgHeight = showLyrics ? LYRICS_TOP + visibleVerses * LYRIC_ROW_H + 10 : STAFF_TOP + 76;
   const { top: meterTop, bottom: meterBottom } = meterParts(score.meter);
-  const fifths = score.key.fifths;
-  const keyAccCount = Math.abs(fifths);
+  const rowStartKey = effectiveKeyAtMeasure(score, rowIndices[0]);
+  const rowStartFifths = rowStartKey.fifths;
+  const rowKeyAccCount = Math.abs(rowStartFifths);
 
   const clefWidth = 30;
-  const keyWidth = keyAccCount > 0 ? keyAccCount * 9 + 6 : 0;
+  const keyWidth = rowKeyAccCount > 0 ? rowKeyAccCount * 9 + 6 : 0;
   const isFirstRow = rowIndices[0] === 0;
   const meterWidth = isFirstRow ? 22 : 0;
   const prefixWidth = clefWidth + keyWidth + meterWidth + 14;
 
-  // Allocate widths proportionally so first bar compensates for clef + key + meter
   const remainingWidth = SVG_WIDTH - 20 - prefixWidth;
   const perBarBase = remainingWidth / rowIndices.length;
+  const allHairpins = computeHairpinSpans(score.measures);
 
   const elements: string[] = [];
 
@@ -219,11 +338,11 @@ function renderSystemRowSvg(
   // Treble clef
   elements.push(renderTrebleClefSvg(14));
 
-  // Key signature
+  // Key signature at start of system
   const keyStartX = 14 + clefWidth + 2;
-  for (let i = 0; i < keyAccCount; i++) {
-    const step = fifths > 0 ? SHARP_TREBLE_STEPS[i] : FLAT_TREBLE_STEPS[i];
-    elements.push(renderAccidentalSvg(keyStartX + i * 9, pitchY(step), fifths > 0 ? 1 : -1));
+  for (let i = 0; i < rowKeyAccCount; i++) {
+    const step = rowStartFifths > 0 ? SHARP_TREBLE_STEPS[i] : FLAT_TREBLE_STEPS[i];
+    elements.push(renderAccidentalSvg(keyStartX + i * 9, pitchY(step), rowStartFifths > 0 ? 1 : -1));
   }
 
   // Time signature on first system only
@@ -252,95 +371,337 @@ function renderSystemRowSvg(
   for (let col = 0; col < rowIndices.length; col++) {
     const mIdx = rowIndices[col];
     const measure = score.measures[mIdx];
-    const barStartX = col === 0 ? 10 + prefixWidth : cursorX + 12;
+    const nextMeasure = score.measures[mIdx + 1];
+    const effectiveKey = effectiveKeyAtMeasure(score, mIdx);
+    const barLeftEdge = col === 0 ? 10 + prefixWidth : cursorX;
     const barEndX = 10 + prefixWidth + (col + 1) * perBarBase;
     const isLastInScore = mIdx === score.measures.length - 1;
     const isPickup = Boolean(score.pickup && mIdx === 0);
     const displayNum = score.pickup ? mIdx : mIdx + 1;
 
-    // Measure number & optional section label
-    const numX = col === 0 ? 12 : cursorX + 4;
+    let barContentStartX = col === 0 ? barLeftEdge : barLeftEdge + 12;
+
+    // Left repeat barline (|:)
+    if (measure.barlineStart === 'repeat-start') {
+      const rx = col === 0 ? barLeftEdge - 6 : barLeftEdge + 2;
+      elements.push(`<line x1="${rx}" y1="${STAFF_TOP}" x2="${rx}" y2="${STAFF_TOP + 8 * STEP}" stroke="#172f2b" stroke-width="3.0"/>`);
+      elements.push(`<line x1="${rx + 4.5}" y1="${STAFF_TOP}" x2="${rx + 4.5}" y2="${STAFF_TOP + 8 * STEP}" stroke="#172f2b" stroke-width="1.1"/>`);
+      elements.push(`<circle cx="${rx + 9}" cy="${STAFF_TOP + 3 * STEP}" r="1.8" fill="#172f2b"/>`);
+      elements.push(`<circle cx="${rx + 9}" cy="${STAFF_TOP + 5 * STEP}" r="1.8" fill="#172f2b"/>`);
+      barContentStartX = Math.max(barContentStartX, rx + 16);
+    }
+
+    // Mid-song key signature change inside row (not column 0 which already shows rowStartKey)
+    if (col > 0 && measure.keyChange) {
+      const kcFifths = measure.keyChange.fifths;
+      const kcCount = Math.abs(kcFifths);
+      for (let k = 0; k < kcCount; k++) {
+        const step = kcFifths > 0 ? SHARP_TREBLE_STEPS[k] : FLAT_TREBLE_STEPS[k];
+        elements.push(
+          renderAccidentalSvg(barContentStartX + k * 7.5, pitchY(step), kcFifths > 0 ? 1 : -1),
+        );
+      }
+      if (kcCount > 0) {
+        barContentStartX += kcCount * 7.5 + 8;
+      }
+    }
+
+    // Measure number, section badge, key-change label, expression
+    const numX = col === 0 ? 12 : barLeftEdge + 4;
     elements.push(
-      `<text x="${numX}" y="14" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-weight="600" font-size="10" fill="#657973">${isPickup ? 'Lấy đà' : displayNum}</text>`,
+      `<text x="${numX}" y="13" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-weight="600" font-size="9.5" fill="#657973">${isPickup ? 'Lấy đà' : displayNum}</text>`,
     );
+    let badgeCursorX = numX + (isPickup ? 36 : 16);
     if (measure.section?.trim()) {
       const secText = esc(measure.section.trim());
-      const badgeX = numX + (isPickup ? 38 : 18);
-      const badgeW = Math.min(110, measure.section.trim().length * 7 + 14);
-      elements.push(`<rect x="${badgeX}" y="3" width="${badgeW}" height="15" rx="4" fill="#f9d694"/>`);
+      const badgeW = Math.min(90, measure.section.trim().length * 6.5 + 12);
+      elements.push(`<rect x="${badgeCursorX}" y="2" width="${badgeW}" height="14" rx="4" fill="#f9d694"/>`);
       elements.push(
-        `<text x="${badgeX + 7}" y="13.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-weight="700" font-size="10" fill="#172f2b">${secText}</text>`,
+        `<text x="${badgeCursorX + 6}" y="12" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-weight="700" font-size="9.5" fill="#172f2b">${secText}</text>`,
+      );
+      badgeCursorX += badgeW + 5;
+    }
+    if (measure.keyChange && mIdx > 0) {
+      const kcLabel = `→ ${esc(shortKeyLabel(measure.keyChange))}`;
+      elements.push(
+        `<text x="${badgeCursorX}" y="12" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-weight="700" font-size="9.5" fill="#146753">${kcLabel}</text>`,
+      );
+      badgeCursorX += 34;
+    }
+    if (measure.expression?.trim()) {
+      elements.push(
+        `<text x="${badgeCursorX}" y="12" font-family="Georgia, serif" font-style="italic" font-size="10" fill="#172f2b">${esc(measure.expression.trim())}</text>`,
       );
     }
 
-    const noteArea = Math.max(20, barEndX - barStartX - (isLastInScore ? 16 : 10));
+    // Navigation mark
+    if (measure.navigation) {
+      const nav = renderNavLabel(measure.navigation);
+      const navX = nav.alignLeft ? barLeftEdge + 22 : barEndX - 4;
+      const anchor = nav.alignLeft ? 'start' : 'end';
+      elements.push(
+        `<text x="${navX}" y="13" text-anchor="${anchor}" font-family="Georgia, serif" font-style="italic" font-weight="700" font-size="10.5" fill="#172f2b">${esc(nav.text)}</text>`,
+      );
+    }
+
+    // Volta bracket (1. / 2. / 1,2.)
+    if (measure.ending) {
+      const vx1 = barLeftEdge + 2;
+      const vx2 = barEndX - 2;
+      const vy = 18;
+      elements.push(`<line x1="${vx1}" y1="${vy + 9}" x2="${vx1}" y2="${vy}" stroke="#172f2b" stroke-width="1.2"/>`);
+      elements.push(`<line x1="${vx1}" y1="${vy}" x2="${vx2}" y2="${vy}" stroke="#172f2b" stroke-width="1.2"/>`);
+      if (measure.ending === '1') {
+        elements.push(`<line x1="${vx2}" y1="${vy}" x2="${vx2}" y2="${vy + 9}" stroke="#172f2b" stroke-width="1.2"/>`);
+      }
+      elements.push(
+        `<text x="${vx1 + 4}" y="${vy + 10}" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-weight="700" font-size="9.5" fill="#172f2b">${esc(measure.ending)}.</text>`,
+      );
+    }
+
+    const effectiveBarEnd: BarlineEnd =
+      measure.barlineEnd ??
+      (nextMeasure?.keyChange ? 'double' : isLastInScore ? 'final' : 'single');
+    const rightPad =
+      effectiveBarEnd === 'repeat-both' ? 18 : effectiveBarEnd !== 'single' ? 14 : 9;
+
+    const noteArea = Math.max(18, barEndX - barContentStartX - rightPad);
     const usedTicks = measure.entries.reduce((sum, e) => sum + entryTicks(e), 0);
     const denom = isPickup && usedTicks > 0 ? Math.max(usedTicks, 4) : totalCapacity;
     const carriedTie = getCarriedTiePitch(score.measures, mIdx);
-    const displayedAccs = computeDisplayedAccidentals(measure.entries, fifths, carriedTie);
+    const displayedAccs = computeDisplayedAccidentals(measure.entries, effectiveKey.fifths, carriedTie);
 
     const xs: number[] = [];
     let elapsed = 0;
     for (const entry of measure.entries) {
-      xs.push(barStartX + (noteArea * elapsed) / denom);
+      xs.push(barContentStartX + (noteArea * elapsed) / denom);
       elapsed += entryTicks(entry);
     }
 
-    for (let i = 0; i < measure.entries.length; i++) {
-      const entry = measure.entries[i];
-      const x = xs[i];
-      const nextX = i + 1 < xs.length ? xs[i + 1] : barEndX - 4;
+    // Auto-beaming & Tuplet brackets
+    const beamGroups = computeBeamGroups(measure.entries, score.meter);
+    const tupletBrackets = computeTupletBrackets(measure.entries, beamGroups);
+    const beamedIndices = new Set<number>();
+    const beamedStemMap = new Map<number, { stemUp: boolean; stemX: number; noteY: number; beamY: number }>();
 
-      if (showChords && entry.chord) {
-        elements.push(
-          `<text x="${x}" y="33" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-weight="700" font-size="13" fill="#146753">${esc(entry.chord)}</text>`,
-        );
+    for (const group of beamGroups) {
+      const firstIdx = group.indices[0];
+      const lastIdx = group.indices[group.indices.length - 1];
+      const firstX = xs[firstIdx];
+      const lastX = xs[lastIdx];
+      const dx = Math.max(1, lastX - firstX);
+      const firstY = pitchY(measure.entries[firstIdx].pitch!.step);
+      const lastY = pitchY(measure.entries[lastIdx].pitch!.step);
+      const clampedDiff = Math.max(-9, Math.min(9, (lastY - firstY) * 0.55));
+      const slope = clampedDiff / dx;
+      const stemH = 26;
+      const minStem = 21;
+      let startBeamY = group.stemUp ? firstY - stemH : firstY + stemH;
+
+      for (const idx of group.indices) {
+        const ny = pitchY(measure.entries[idx].pitch!.step);
+        const ty = startBeamY + slope * (xs[idx] - firstX);
+        if (group.stemUp && ty > ny - minStem) startBeamY -= ty - (ny - minStem);
+        if (!group.stemUp && ty < ny + minStem) startBeamY += ny + minStem - ty;
       }
 
-      elements.push(renderNoteSvg(x, entry, displayedAccs[i]));
-
-      // Tie arc
-      if (
-        entry.tieToNext &&
-        entry.pitch &&
-        (i + 1 === measure.entries.length || samePitch(entry.pitch, measure.entries[i + 1]?.pitch))
-      ) {
-        const y = pitchY(entry.pitch.step);
-        const below = entry.pitch.step < 6;
-        const ty = below ? y + 6 : y - 6;
-        const ctrlY = below ? ty + 9 : ty - 9;
-        const tx1 = x + 5;
-        const tx2 = Math.max(tx1 + 10, nextX - 5);
-        elements.push(
-          `<path d="M${tx1} ${ty} Q${(tx1 + tx2) / 2} ${ctrlY} ${tx2} ${ty}" fill="none" stroke="#172f2b" stroke-width="1.5" stroke-linecap="round"/>`,
-        );
+      for (const idx of group.indices) {
+        beamedIndices.add(idx);
+        const sx = group.stemUp ? xs[idx] + 5.0 : xs[idx] - 5.0;
+        const ny = pitchY(measure.entries[idx].pitch!.step);
+        const by = startBeamY + slope * (xs[idx] - firstX);
+        beamedStemMap.set(idx, { stemUp: group.stemUp, stemX: sx, noteY: ny, beamY: by });
+        elements.push(`<line x1="${sx}" y1="${ny}" x2="${sx}" y2="${by}" stroke="#172f2b" stroke-width="1.35"/>`);
       }
 
-      // Lyrics
-      if (showLyrics && entry.pitch && entry.lyrics && entry.lyrics.length > 0) {
-        for (let v = 0; v < visibleVerses; v++) {
-          const syl = entry.lyrics[v]?.trim();
-          if (!syl) continue;
+      const firstInfo = beamedStemMap.get(firstIdx)!;
+      const lastInfo = beamedStemMap.get(lastIdx)!;
+      const beamOffset = group.stemUp ? 5 : -5;
+      elements.push(
+        `<line x1="${firstInfo.stemX - 0.5}" y1="${firstInfo.beamY}" x2="${lastInfo.stemX + 0.5}" y2="${lastInfo.beamY}" stroke="#172f2b" stroke-width="3.2"/>`,
+      );
+      for (const seg of group.secondarySegments) {
+        const fInfo = beamedStemMap.get(seg.from)!;
+        const tInfo = beamedStemMap.get(seg.to)!;
+        if (seg.stub) {
+          const stubLen = 7.5;
+          const x1 = seg.stub === 'left' ? fInfo.stemX - stubLen : fInfo.stemX;
+          const x2 = seg.stub === 'left' ? fInfo.stemX : fInfo.stemX + stubLen;
+          const y1 = fInfo.beamY + slope * (x1 - fInfo.stemX) + beamOffset;
+          const y2 = fInfo.beamY + slope * (x2 - fInfo.stemX) + beamOffset;
+          elements.push(`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#172f2b" stroke-width="2.6"/>`);
+        } else {
           elements.push(
-            `<text x="${x}" y="${LYRICS_TOP + v * LYRIC_ROW_H + 12}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#172f2b">${esc(syl)}</text>`,
+            `<line x1="${fInfo.stemX}" y1="${fInfo.beamY + beamOffset}" x2="${tInfo.stemX}" y2="${tInfo.beamY + beamOffset}" stroke="#172f2b" stroke-width="2.6"/>`,
           );
         }
       }
     }
 
-    // Right barline (double final barline on last measure)
-    if (isLastInScore) {
+    // Triplet brackets & '3'
+    for (const tb of tupletBrackets) {
+      const fIdx = tb.indices[0];
+      const lIdx = tb.indices[tb.indices.length - 1];
+      const x1 = xs[fIdx] - 4;
+      const x2 = xs[lIdx] + 4;
+      const midX = (x1 + x2) / 2;
+      if (tb.isBeamed) {
+        const fInfo = beamedStemMap.get(fIdx);
+        const lInfo = beamedStemMap.get(lIdx);
+        const midY = fInfo && lInfo ? (fInfo.beamY + lInfo.beamY) / 2 : STAFF_TOP - 8;
+        const textY = tb.stemUp ? midY - 4 : midY + 12;
+        elements.push(
+          `<text x="${midX}" y="${textY}" text-anchor="middle" font-family="Georgia, serif" font-style="italic" font-weight="700" font-size="10.5" fill="#172f2b">3</text>`,
+        );
+      } else {
+        let minY = STAFF_TOP - 8;
+        for (const idx of tb.indices) {
+          const p = measure.entries[idx].pitch;
+          if (p) {
+            const ny = pitchY(p.step) - (p.step < 6 ? 32 : 12);
+            if (ny < minY) minY = ny;
+          }
+        }
+        const by = Math.max(38, minY);
+        elements.push(`<line x1="${x1}" y1="${by + 4}" x2="${x1}" y2="${by}" stroke="#172f2b" stroke-width="1"/>`);
+        elements.push(`<line x1="${x1}" y1="${by}" x2="${Math.max(x1, midX - 6)}" y2="${by}" stroke="#172f2b" stroke-width="1"/>`);
+        elements.push(`<line x1="${Math.min(x2, midX + 6)}" y1="${by}" x2="${x2}" y2="${by}" stroke="#172f2b" stroke-width="1"/>`);
+        elements.push(`<line x1="${x2}" y1="${by}" x2="${x2}" y2="${by + 4}" stroke="#172f2b" stroke-width="1"/>`);
+        elements.push(
+          `<text x="${midX}" y="${by + 3.5}" text-anchor="middle" font-family="Georgia, serif" font-style="italic" font-weight="700" font-size="10.5" fill="#172f2b">3</text>`,
+        );
+      }
+    }
+
+    // Incoming cross-bar tie half-arc
+    if (carriedTie && measure.entries[0]?.pitch) {
+      const y = pitchY(measure.entries[0].pitch.step);
+      const below = measure.entries[0].pitch.step < 6;
+      const ty = below ? y + 6 : y - 6;
+      const ctrlY = below ? ty + 6 : ty - 6;
+      const tx2 = xs[0] - 5;
+      const tx1 = Math.max(barLeftEdge + 2, tx2 - 14);
       elements.push(
-        `<line x1="${barEndX - 5}" y1="${STAFF_TOP}" x2="${barEndX - 5}" y2="${STAFF_TOP + 8 * STEP}" stroke="#172f2b" stroke-width="1.2"/>`,
-      );
-      elements.push(
-        `<line x1="${barEndX}" y1="${STAFF_TOP}" x2="${barEndX}" y2="${STAFF_TOP + 8 * STEP}" stroke="#172f2b" stroke-width="3.2"/>`,
-      );
-    } else {
-      elements.push(
-        `<line x1="${barEndX}" y1="${STAFF_TOP}" x2="${barEndX}" y2="${STAFF_TOP + 8 * STEP}" stroke="#4e635d" stroke-width="1.1"/>`,
+        `<path d="M${tx1} ${ty} Q${(tx1 + tx2) / 2} ${ctrlY} ${tx2} ${ty}" fill="none" stroke="#172f2b" stroke-width="1.5" stroke-linecap="round"/>`,
       );
     }
+
+    // Slur segments
+    const slurSegments = getMeasureSlurSegments(score.measures, mIdx);
+    for (const seg of slurSegments) {
+      const x1 = seg.startEntry !== null && xs[seg.startEntry] !== undefined ? xs[seg.startEntry] + 2 : barLeftEdge + 2;
+      const x2 = seg.endEntry !== null && xs[seg.endEntry] !== undefined ? xs[seg.endEntry] - 2 : barEndX - 2;
+      if (x2 <= x1 + 6) continue;
+      const sEntry = seg.startEntry !== null ? measure.entries[seg.startEntry] : measure.entries[0];
+      const eEntry = seg.endEntry !== null ? measure.entries[seg.endEntry] : measure.entries[measure.entries.length - 1];
+      const y1b = sEntry?.pitch ? pitchY(sEntry.pitch.step) : STAFF_TOP + 22;
+      const y2b = eEntry?.pitch ? pitchY(eEntry.pitch.step) : STAFF_TOP + 22;
+      const y1 = seg.above ? Math.min(y1b - 11, STAFF_TOP - 2) : Math.max(y1b + 11, STAFF_TOP + 48);
+      const y2 = seg.above ? Math.min(y2b - 11, STAFF_TOP - 2) : Math.max(y2b + 11, STAFF_TOP + 48);
+      const arch = Math.min(14, Math.max(8, (x2 - x1) * 0.14));
+      const midY = (y1 + y2) / 2 + (seg.above ? -arch : arch);
+      elements.push(
+        `<path d="M${x1} ${y1} Q${(x1 + x2) / 2} ${midY} ${x2} ${y2}" fill="none" stroke="#172f2b" stroke-width="1.6" stroke-linecap="round"/>`,
+      );
+    }
+
+    // Hairpins (continuous across barlines)
+    for (const span of allHairpins) {
+      if (mIdx < span.startMeasure || mIdx > span.endMeasure) continue;
+      const isStart = mIdx === span.startMeasure;
+      const isEnd = mIdx === span.endMeasure;
+      const x1 = isStart && xs[span.startEntry] !== undefined ? xs[span.startEntry] - 4 : barLeftEdge + 2;
+      const x2 = isEnd && xs[span.endEntry] !== undefined ? xs[span.endEntry] + 8 : barEndX - 2;
+      if (x2 <= x1 + 8) continue;
+      const cy = STAFF_TOP + 64;
+      const fullSpread = 4.8;
+      const midSpread = 2.4;
+      const leftSpread = span.kind === 'cresc' ? (isStart ? 0 : midSpread) : (isStart ? fullSpread : midSpread);
+      const rightSpread = span.kind === 'cresc' ? (isEnd ? fullSpread : midSpread) : (isEnd ? 0 : midSpread);
+      elements.push(`<line x1="${x1}" y1="${cy - leftSpread}" x2="${x2}" y2="${cy - rightSpread}" stroke="#172f2b" stroke-width="1.2"/>`);
+      elements.push(`<line x1="${x1}" y1="${cy + leftSpread}" x2="${x2}" y2="${cy + rightSpread}" stroke="#172f2b" stroke-width="1.2"/>`);
+    }
+
+    // Notes, symbols, ties, dynamics, chords, lyrics, melisma extenders
+    for (let i = 0; i < measure.entries.length; i++) {
+      const entry = measure.entries[i];
+      const x = xs[i];
+      const nextX = i + 1 < xs.length ? xs[i + 1] : barEndX - 2;
+      const y = entry.pitch ? pitchY(entry.pitch.step) : STAFF_TOP + 22;
+      const beamed = beamedIndices.has(i);
+      const stemInfo = beamedStemMap.get(i);
+      const stemUp = stemInfo ? stemInfo.stemUp : entry.pitch !== null && entry.pitch.step < 6;
+
+      if (showChords && entry.chord) {
+        elements.push(
+          `<text x="${x}" y="35" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-weight="700" font-size="12.5" fill="#146753">${esc(entry.chord)}</text>`,
+        );
+      }
+
+      elements.push(renderNoteSvg(x, entry, displayedAccs[i], beamed));
+
+      if (entry.fermata) {
+        elements.push(renderFermataSvg(x, Math.min(y - 18, STAFF_TOP - 9)));
+      }
+      if (entry.ornament) {
+        elements.push(renderOrnamentSvg(x, Math.min(y - 16, STAFF_TOP - 8) - (entry.fermata ? 11 : 0), entry.ornament));
+      }
+      if (entry.articulation && entry.pitch) {
+        const artY = stemUp ? y + 11 : y - 11;
+        elements.push(renderArticulationSvg(x, artY, entry.articulation));
+      }
+      if (entry.breathAfter) {
+        elements.push(renderBreathSvg(x + 10, entry.breathAfter));
+      }
+      if (entry.dynamic) {
+        elements.push(
+          `<text x="${x}" y="${STAFF_TOP + 68}" text-anchor="middle" font-family="Georgia, serif" font-style="italic" font-weight="700" font-size="12" fill="#172f2b">${esc(entry.dynamic)}</text>`,
+        );
+      }
+
+      // Tie arc (intra-bar & cross-bar)
+      const isLastEntry = i === measure.entries.length - 1;
+      const connectsIntra = !isLastEntry && samePitch(entry.pitch, measure.entries[i + 1]?.pitch);
+      const connectsCross = isLastEntry && Boolean(nextMeasure?.entries[0]?.pitch && samePitch(entry.pitch, nextMeasure.entries[0].pitch));
+      if (entry.tieToNext && entry.pitch && (connectsIntra || connectsCross || isLastEntry)) {
+        const ty = stemUp ? y + 6 : y - 6;
+        const ctrlY = stemUp ? ty + 8 : ty - 8;
+        const tx1 = x + 5;
+        const tx2 = connectsIntra ? Math.max(tx1 + 8, nextX - 5) : barEndX - 1;
+        elements.push(
+          `<path d="M${tx1} ${ty} Q${(tx1 + tx2) / 2} ${ctrlY} ${tx2} ${ty}" fill="none" stroke="#172f2b" stroke-width="1.5" stroke-linecap="round"/>`,
+        );
+      }
+
+      // Lyrics + melisma extender lines
+      if (showLyrics && entry.pitch && entry.lyrics && entry.lyrics.length > 0) {
+        const melisma = getMelismaEndIndexInMeasure(score.measures, mIdx, i);
+        for (let v = 0; v < visibleVerses; v++) {
+          const syl = entry.lyrics[v]?.trim();
+          if (!syl) continue;
+          const ly = LYRICS_TOP + v * LYRIC_ROW_H + 12;
+          elements.push(
+            `<text x="${x}" y="${ly}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#172f2b">${esc(syl)}</text>`,
+          );
+          if (!syl.endsWith('-') && (melisma.endEntryInMeasure !== null || melisma.continuesPastBar)) {
+            const extStart = x + Math.max(10, syl.length * 3.4);
+            const extEnd = melisma.continuesPastBar
+              ? barEndX - 3
+              : melisma.endEntryInMeasure !== null && xs[melisma.endEntryInMeasure] !== undefined
+                ? xs[melisma.endEntryInMeasure] + 6
+                : extStart;
+            if (extEnd > extStart + 4) {
+              elements.push(
+                `<line x1="${extStart}" y1="${ly + 1}" x2="${extEnd}" y2="${ly + 1}" stroke="#172f2b" stroke-width="0.95"/>`,
+              );
+            }
+          }
+        }
+      }
+    }
+
+    // Right barline
+    elements.push(renderRightBarlineSvg(barEndX, effectiveBarEnd));
 
     cursorX = barEndX;
   }
@@ -349,8 +710,9 @@ function renderSystemRowSvg(
 }
 
 /**
- * Generates a self-contained, A4 print-ready HTML document with crisp inline SVG vector music notation.
- * Works offline on iOS/Android (expo-print) and Web (window.print) with zero external font dependencies.
+ * Generates a self-contained, A4 print-ready HTML document with crisp inline SVG vector music notation
+ * (including beams, triplets, slurs, ties, mid-song key changes, repeat barlines, voltas, dynamics,
+ * articulations, navigation marks, melisma lyric extenders, and a subtle brand logo footer mark).
  */
 export function buildPrintableSheetHtml(score: Score, options: PrintOptions = {}): string {
   const measuresPerRow = options.measuresPerRow ?? 4;
@@ -374,6 +736,8 @@ export function buildPrintableSheetHtml(score: Score, options: PrintOptions = {}
   const systemsHtml = rows
     .map(row => `<div class="system">${renderSystemRowSvg(score, row, showChords, showLyrics)}</div>`)
     .join('\n');
+
+  const footerLogoSvg = `<svg width="18" height="18" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg" style="vertical-align:middle;"><path d="${BRAND_LOGO_PATH}" fill="none" stroke="#146753" stroke-width="7.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
   return `<!DOCTYPE html>
 <html lang="vi">
@@ -439,9 +803,14 @@ export function buildPrintableSheetHtml(score: Score, options: PrintOptions = {}
   }
   .footer {
     margin-top: 18px;
-    text-align: center;
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 6px;
     font-size: 10px;
     color: #7c8f88;
+    border-top: 1px solid #eef2ed;
+    padding-top: 8px;
   }
   @media print {
     body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -459,7 +828,7 @@ export function buildPrintableSheetHtml(score: Score, options: PrintOptions = {}
       </div>
     </div>
     ${systemsHtml}
-    <div class="footer">HymnSheet</div>
+    <div class="footer">${footerLogoSvg}<span>HymnSheet</span></div>
   </div>
 </body>
 </html>`;

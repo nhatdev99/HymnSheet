@@ -5,22 +5,46 @@ import {
   MAX_VERSES,
   MIN_RENDER_STEP,
 } from './music/theory';
-import { DURATIONS, METERS } from './music/types';
+import {
+  ARTICULATIONS,
+  BARLINE_ENDS,
+  BARLINE_STARTS,
+  BREATH_MARKS,
+  DURATIONS,
+  DYNAMIC_LEVELS,
+  HAIRPIN_MARKS,
+  METERS,
+  NAVIGATION_MARKS,
+  ORNAMENTS,
+  SLUR_MARKS,
+  VOLTA_ENDINGS,
+} from './music/types';
 import type {
   Accidental,
+  Articulation,
+  BarlineEnd,
+  BarlineStart,
   BaseDuration,
+  BreathMark,
+  DynamicLevel,
   Entry,
+  HairpinMark,
   KeySignature,
   Measure,
   Meter,
+  NavigationMark,
+  Ornament,
   Pitch,
   Score,
+  SlurMark,
+  VoltaEnding,
 } from './music/types';
 
 export * from './music/types';
 export * from './music/theory';
 export * from './music/transpose';
 export * from './music/chords';
+export * from './music/beaming';
 
 export function createScore(overrides?: Partial<Omit<Score, 'version' | 'id'>>): Score {
   return {
@@ -152,11 +176,34 @@ function validKeySignature(value: unknown): value is KeySignature {
 
 function validEntry(entry: unknown): entry is Entry {
   if (!entry || typeof entry !== 'object') return false;
-  const { pitch, duration, dotted, tieToNext, lyrics, chord } = entry as Partial<Entry>;
+  const {
+    pitch,
+    duration,
+    dotted,
+    tieToNext,
+    slur,
+    tuplet,
+    articulation,
+    fermata,
+    ornament,
+    breathAfter,
+    dynamic,
+    hairpin,
+    lyrics,
+    chord,
+  } = entry as Partial<Entry>;
   if (!isValidBaseDuration(duration)) return false;
   if (pitch !== null && !validPitch(pitch)) return false;
   if (dotted !== undefined && (typeof dotted !== 'boolean' || (dotted && !canDotDuration(duration)))) return false;
   if (tieToNext !== undefined && typeof tieToNext !== 'boolean') return false;
+  if (slur !== undefined && !SLUR_MARKS.includes(slur as SlurMark)) return false;
+  if (tuplet !== undefined && tuplet !== 3) return false;
+  if (articulation !== undefined && !ARTICULATIONS.includes(articulation as Articulation)) return false;
+  if (fermata !== undefined && typeof fermata !== 'boolean') return false;
+  if (ornament !== undefined && !ORNAMENTS.includes(ornament as Ornament)) return false;
+  if (breathAfter !== undefined && !BREATH_MARKS.includes(breathAfter as BreathMark)) return false;
+  if (dynamic !== undefined && !DYNAMIC_LEVELS.includes(dynamic as DynamicLevel)) return false;
+  if (hairpin !== undefined && !HAIRPIN_MARKS.includes(hairpin as HairpinMark)) return false;
   if (lyrics !== undefined && (!Array.isArray(lyrics) || !lyrics.every(item => typeof item === 'string'))) return false;
   if (chord !== undefined && typeof chord !== 'string') return false;
   return true;
@@ -164,8 +211,23 @@ function validEntry(entry: unknown): entry is Entry {
 
 function validMeasure(measure: unknown, meter: Meter): measure is Measure {
   if (!measure || typeof measure !== 'object') return false;
-  const { section, entries } = measure as Partial<Measure>;
+  const {
+    section,
+    keyChange,
+    barlineStart,
+    barlineEnd,
+    ending,
+    navigation,
+    expression,
+    entries,
+  } = measure as Partial<Measure>;
   if (section !== undefined && typeof section !== 'string') return false;
+  if (keyChange !== undefined && !validKeySignature(keyChange)) return false;
+  if (barlineStart !== undefined && !BARLINE_STARTS.includes(barlineStart as BarlineStart)) return false;
+  if (barlineEnd !== undefined && !BARLINE_ENDS.includes(barlineEnd as BarlineEnd)) return false;
+  if (ending !== undefined && !VOLTA_ENDINGS.includes(ending as VoltaEnding)) return false;
+  if (navigation !== undefined && !NAVIGATION_MARKS.includes(navigation as NavigationMark)) return false;
+  if (expression !== undefined && typeof expression !== 'string') return false;
   return Array.isArray(entries) && entries.every(validEntry) && fitsMeasure(entries, meter);
 }
 

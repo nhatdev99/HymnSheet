@@ -12,6 +12,7 @@ export type NativeDecodedToken = {
   pitchId: number;
   liftId: number;
   positionId: number;
+  articulationId?: number;
   slurId: number;
   /** Normalized horizontal position within the staff (0..1) */
   xNorm: number;

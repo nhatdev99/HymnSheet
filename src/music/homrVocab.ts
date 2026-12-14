@@ -8,6 +8,9 @@ const DYNAMICS = [
   'pppp', 'ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff',
   'sfz', 'sffz', 'fp', 'sf', 'fz', 'rf', 'rfz', 'sfp', 'empty',
 ] as const;
+const DYNAMICS_MODIFIER = [
+  'piu', 'dolce', 'poco', 'espress', 'subito', 'atempo', 'leggiero', 'pocopiu', 'sempre',
+] as const;
 const OCTAVE_CLEFS = ['clef_G2_8vb', 'clef_G2_8va', 'clef_F4_8vb', 'clef_F4_8va'] as const;
 const OCTAVE_SHIFTS = ['octaveShift_8va', 'octaveShift_8vb'] as const;
 
@@ -67,11 +70,127 @@ export function buildPitchList(): string[] {
   return pitch;
 }
 
+export function buildSlurList(): string[] {
+  const slurs = ['slurStart_slurStop', 'slurStart', 'slurStop'];
+  const beams = ['beamStart', 'beamContinue', 'beamStop'];
+  const out: string[] = ['.', '_', ...slurs];
+  for (const beam of beams) {
+    out.push(beam);
+    for (const s of slurs) {
+      out.push(`${beam}_${s}`);
+    }
+  }
+  return out;
+}
+
+export function buildArticulationList(): string[] {
+  const articulationsLieder = [
+    'accent',
+    'accent_accentStrong',
+    'accent_arpeggiate',
+    'accent_arpeggiate_fermata',
+    'accent_arpeggiate_staccato',
+    'accent_arpeggiate_tenuto',
+    'accent_breathMark',
+    'accent_breathMark_fermata',
+    'accent_fermata',
+    'accent_fermata_tremolo',
+    'accent_staccatissimo',
+    'accent_staccato',
+    'accent_staccato_tenuto',
+    'accent_staccato_tremolo',
+    'accent_staccato_trill',
+    'accent_tenuto',
+    'accent_tremolo',
+    'accent_trill',
+    'accentStrong',
+    'accentStrong_arpeggiate',
+    'accentStrong_arpeggiate_fermata',
+    'accentStrong_arpeggiate_staccato',
+    'accentStrong_arpeggiate_tenuto',
+    'accentStrong_breathMark',
+    'accentStrong_breathMark_fermata',
+    'accentStrong_fermata',
+    'accentStrong_fermata_tremolo',
+    'accentStrong_staccatissimo',
+    'accentStrong_staccato',
+    'accentStrong_staccato_tenuto',
+    'accentStrong_staccato_tremolo',
+    'accentStrong_staccato_trill',
+    'accentStrong_tenuto',
+    'accentStrong_tremolo',
+    'accentStrong_trill',
+    'arpeggiate',
+    'arpeggiate_breathMark',
+    'arpeggiate_fermata',
+    'arpeggiate_fermata_staccato',
+    'arpeggiate_fermata_tenuto',
+    'arpeggiate_staccatissimo',
+    'arpeggiate_staccatissimo_staccato',
+    'arpeggiate_staccato',
+    'arpeggiate_staccato_tenuto',
+    'arpeggiate_tenuto',
+    'arpeggiate_tremolo',
+    'arpeggiate_trill',
+    'breathMark',
+    'breathMark_fermata',
+    'breathMark_fermata_tenuto',
+    'breathMark_staccato',
+    'breathMark_tenuto',
+    'breathMark_tremolo',
+    'breathMark_trill',
+    'fermata',
+    'fermata_staccato',
+    'fermata_tenuto',
+    'fermata_tremolo',
+    'fermata_trill',
+    'fermata_turn',
+    'mordent',
+    'staccatissimo',
+    'staccatissimo_staccato',
+    'staccatissimo_staccato_tenuto',
+    'staccatissimo_staccato_tenuto_trill',
+    'staccatissimo_tenuto',
+    'staccato',
+    'staccato_tenuto',
+    'staccato_tremolo',
+    'staccato_trill',
+    'staccato_turn',
+    'tenuto',
+    'tenuto_tremolo',
+    'tenuto_trill',
+    'tremolo',
+    'trill',
+    'trill_turn',
+    'turn',
+  ];
+
+  const pdmxExtra = [
+    'accent_accentStrong_tremolo',
+    'accent_arpeggiate_staccatissimo',
+    'accent_fermata_trill',
+    'fermata_mordent_staccato_trill',
+    'fermata_staccatissimo',
+    'mordent_staccato',
+    'mordent_trill',
+  ];
+
+  return [
+    '.',
+    '_',
+    ...articulationsLieder,
+    ...DYNAMICS_MODIFIER.map(d => `dynamic_${d}`),
+    ...pdmxExtra,
+  ];
+}
+
 export const LIFT_LIST = ['.', '_', '#', '##', 'N', 'b', 'bb'] as const;
 export const POSITION_LIST = ['.', 'upper', 'upper2', 'lower', 'lower2'] as const;
 
 export const RHYTHM_LIST = buildRhythmList();
 export const PITCH_LIST = buildPitchList();
+export const SLUR_LIST = buildSlurList();
+export const ARTICULATION_LIST = buildArticulationList();
 
 export function rhythmIdOf(token: string): number {
   return RHYTHM_LIST.indexOf(token);
@@ -83,4 +202,12 @@ export function pitchIdOf(token: string): number {
 
 export function liftIdOf(token: string): number {
   return (LIFT_LIST as readonly string[]).indexOf(token);
+}
+
+export function slurIdOf(token: string): number {
+  return SLUR_LIST.indexOf(token);
+}
+
+export function articulationIdOf(token: string): number {
+  return ARTICULATION_LIST.indexOf(token);
 }

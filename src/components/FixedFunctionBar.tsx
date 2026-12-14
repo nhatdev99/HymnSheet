@@ -6,9 +6,12 @@ import {
   BaseDuration,
   canDotDuration,
   DURATIONS,
+  effectiveKeyAtMeasure,
   Entry,
   findNextLyricPosition,
+  findNextNotePosition,
   findPreviousNotePosition,
+  fitsMeasure,
   MAX_VERSES,
   Score,
   shortKeyLabel,
@@ -18,7 +21,7 @@ import {
 import { fonts, palette as p } from '../theme';
 import type { SheetViewMode } from './ScoreSheet';
 
-export type InspectorTab = 'notes' | 'lyrics' | 'chords';
+export type InspectorTab = 'notes' | 'lyrics' | 'chords' | 'symbols';
 
 type Props = {
   score: Score;
@@ -134,6 +137,7 @@ export function FixedFunctionBar({
   const canDot = canDotDuration(activeDuration);
 
   const measure = score.measures[measureIndex];
+  const activeKey = effectiveKeyAtMeasure(score, measureIndex);
   const targetChordEntryIndex = entryIndex !== null ? entryIndex : measure?.entries.length ? 0 : null;
   const targetChordEntry =
     targetChordEntryIndex !== null ? measure?.entries[targetChordEntryIndex] : undefined;
@@ -171,6 +175,50 @@ export function FixedFunctionBar({
               ),
             },
       ),
+      updatedAt: Date.now(),
+    });
+  }
+
+  function patchSelectedEntry(updater: (entry: Entry) => Entry) {
+    if (entryIndex === null || !measure || !selected) return;
+    const nextEntries = measure.entries.map((e, eIdx) =>
+      eIdx === entryIndex ? updater(e) : e,
+    );
+    if (!fitsMeasure(nextEntries, score.meter)) return;
+    onChangeScore({
+      ...score,
+      measures: score.measures.map((m, mIdx) =>
+        mIdx === measureIndex ? { ...m, entries: nextEntries } : m,
+      ),
+      updatedAt: Date.now(),
+    });
+  }
+
+  function patchCurrentMeasure(patch: Partial<Score['measures'][number]>) {
+    if (!measure) return;
+    onChangeScore({
+      ...score,
+      measures: score.measures.map((m, mIdx) =>
+        mIdx === measureIndex ? { ...m, ...patch } : m,
+      ),
+      updatedAt: Date.now(),
+    });
+  }
+
+  function handleQuickSlurTwo() {
+    if (entryIndex === null || !selected?.pitch) return;
+    const nextNote = findNextNotePosition(score.measures, measureIndex, entryIndex);
+    if (!nextNote) return;
+    onChangeScore({
+      ...score,
+      measures: score.measures.map((m, mIdx) => ({
+        ...m,
+        entries: m.entries.map((e, eIdx) => {
+          if (mIdx === measureIndex && eIdx === entryIndex) return { ...e, slur: 'start' };
+          if (mIdx === nextNote.measureIndex && eIdx === nextNote.entryIndex) return { ...e, slur: 'end' };
+          return e;
+        }),
+      })),
       updatedAt: Date.now(),
     });
   }
@@ -309,6 +357,119 @@ export function FixedFunctionBar({
             </>
           )}
 
+          {activeTab === 'symbols' && (
+            <>
+              <BarChip
+                label="⌒ Nối"
+                active={Boolean(selected?.tieToNext)}
+                disabled={!selected || selected.pitch === null}
+                onPress={onToggleTie}
+              />
+              <BarChip
+                label="◠ Luyến 2"
+                primary
+                disabled={!selected || selected.pitch === null}
+                onPress={handleQuickSlurTwo}
+              />
+              <BarChip
+                label="3 Chùm ba"
+                active={selected?.tuplet === 3}
+                disabled={!selected}
+                onPress={() =>
+                  patchSelectedEntry(e => ({ ...e, tuplet: e.tuplet === 3 ? undefined : 3 }))
+                }
+              />
+              <View style={styles.sep} />
+              <BarChip
+                label="𝄐 Ngân"
+                active={Boolean(selected?.fermata)}
+                disabled={!selected}
+                onPress={() => patchSelectedEntry(e => ({ ...e, fermata: !e.fermata }))}
+              />
+              <BarChip
+                label=". Ngắt"
+                active={selected?.articulation === 'staccato'}
+                disabled={!selected || selected.pitch === null}
+                onPress={() =>
+                  patchSelectedEntry(e => ({
+                    ...e,
+                    articulation: e.articulation === 'staccato' ? undefined : 'staccato',
+                  }))
+                }
+              />
+              <BarChip
+                label="> Nhấn"
+                active={selected?.articulation === 'accent'}
+                disabled={!selected || selected.pitch === null}
+                onPress={() =>
+                  patchSelectedEntry(e => ({
+                    ...e,
+                    articulation: e.articulation === 'accent' ? undefined : 'accent',
+                  }))
+                }
+              />
+              <BarChip
+                label=", Hơi"
+                active={selected?.breathAfter === 'breath'}
+                disabled={!selected}
+                onPress={() =>
+                  patchSelectedEntry(e => ({
+                    ...e,
+                    breathAfter: e.breathAfter === 'breath' ? undefined : 'breath',
+                  }))
+                }
+              />
+              <View style={styles.sep} />
+              <BarChip
+                label="|:"
+                accessibilityLabel="Mở lặp lại"
+                active={measure?.barlineStart === 'repeat-start'}
+                onPress={() =>
+                  patchCurrentMeasure({
+                    barlineStart:
+                      measure?.barlineStart === 'repeat-start' ? undefined : 'repeat-start',
+                  })
+                }
+              />
+              <BarChip
+                label=":|"
+                accessibilityLabel="Đóng lặp lại"
+                active={measure?.barlineEnd === 'repeat-end'}
+                onPress={() =>
+                  patchCurrentMeasure({
+                    barlineEnd: measure?.barlineEnd === 'repeat-end' ? undefined : 'repeat-end',
+                  })
+                }
+              />
+              <BarChip
+                label="||"
+                accessibilityLabel="Vạch kép"
+                active={measure?.barlineEnd === 'double'}
+                onPress={() =>
+                  patchCurrentMeasure({
+                    barlineEnd: measure?.barlineEnd === 'double' ? undefined : 'double',
+                  })
+                }
+              />
+              <BarChip
+                label="1."
+                accessibilityLabel="Khung lặp 1"
+                active={measure?.ending === '1'}
+                onPress={() =>
+                  patchCurrentMeasure({ ending: measure?.ending === '1' ? undefined : '1' })
+                }
+              />
+              <BarChip
+                label="2."
+                accessibilityLabel="Khung lặp 2"
+                active={measure?.ending === '2'}
+                onPress={() =>
+                  patchCurrentMeasure({ ending: measure?.ending === '2' ? undefined : '2' })
+                }
+              />
+            </>
+          )}
+
           <View style={styles.sep} />
           <BarChip
             label="-½"
@@ -316,7 +477,7 @@ export function FixedFunctionBar({
             onPress={() => handleQuickTranspose(-1)}
           />
           <View style={styles.keyPill}>
-            <Text style={styles.keyPillText}>{shortKeyLabel(score.key)}</Text>
+            <Text style={styles.keyPillText}>{shortKeyLabel(activeKey)}</Text>
           </View>
           <BarChip
             label="+½"
@@ -333,6 +494,7 @@ export function FixedFunctionBar({
                 { id: 'notes' as InspectorTab, label: wide ? 'Nốt nhạc' : 'Nốt', badge: '♩' },
                 { id: 'lyrics' as InspectorTab, label: 'Lời', badge: 'Aa' },
                 { id: 'chords' as InspectorTab, label: 'Hợp âm', badge: '♯' },
+                { id: 'symbols' as InspectorTab, label: 'Ký hiệu', badge: '𝄐' },
               ]
             ).map(tab => {
               const isSelected = activeTab === tab.id;
@@ -455,8 +617,8 @@ const styles = StyleSheet.create({
     padding: 3,
     borderWidth: 1,
     borderColor: p.border,
-    gap: 4,
-    maxWidth: 360,
+    gap: 3,
+    maxWidth: 460,
   },
   dockTab: {
     flex: 1,
@@ -465,8 +627,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 5,
-    paddingHorizontal: 6,
+    gap: 4,
+    paddingHorizontal: 4,
   },
   dockTabActive: {
     backgroundColor: p.dark,

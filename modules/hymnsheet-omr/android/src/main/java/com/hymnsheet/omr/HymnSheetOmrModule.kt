@@ -199,6 +199,7 @@ class HymnSheetOmrModule : Module() {
               "pitchId" to nextPitch.toInt(),
               "liftId" to nextLift.toInt(),
               "positionId" to nextPos.toInt(),
+              "articulationId" to nextArt.toInt(),
               "slurId" to nextSlur.toInt(),
               "xNorm" to (step.toDouble() / 64.0).coerceIn(0.0, 1.0)
             )

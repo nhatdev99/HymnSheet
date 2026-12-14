@@ -187,35 +187,60 @@ export function canDotDuration(duration: BaseDuration): boolean {
   return duration === 8 || duration === 4 || duration === 2;
 }
 
-export function entryTicks(entry: Pick<Entry, 'duration' | 'dotted'>): number {
-  if (entry.dotted && canDotDuration(entry.duration)) {
-    return (entry.duration * 3) / 2;
-  }
-  return entry.duration;
+export function entryTicks(entry: Pick<Entry, 'duration' | 'dotted' | 'tuplet'>): number {
+  const base =
+    entry.dotted && canDotDuration(entry.duration)
+      ? (entry.duration * 3) / 2
+      : entry.duration;
+  return entry.tuplet === 3 ? (base * 2) / 3 : base;
 }
 
 export function measureLength(entries: Entry[]): number {
-  return entries.reduce((sum, entry) => sum + entryTicks(entry), 0);
+  const raw = entries.reduce((sum, entry) => sum + entryTicks(entry), 0);
+  const nearestQuarter = Math.round(raw * 4) / 4;
+  if (Math.abs(raw - nearestQuarter) < 1e-4) {
+    return nearestQuarter;
+  }
+  return Math.round(raw * 1000) / 1000;
 }
 
 export function fitsMeasure(entries: Entry[], meter: Meter): boolean {
-  return measureLength(entries) <= meterTicks(meter);
+  return measureLength(entries) <= meterTicks(meter) + 1e-4;
 }
 
 export function formatBeatCount(ticks: number, meter: Meter): string {
   if (meter === '6/8') {
     const eighths = ticks / 2;
-    return `${Number.isInteger(eighths) ? eighths : eighths.toFixed(1)}/6 phách (1/8)`;
+    const rounded = Math.round(eighths * 10) / 10;
+    return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}/6 phách (1/8)`;
   }
   const quarters = ticks / 4;
   const total = meterTicks(meter) / 4;
-  const display = Number.isInteger(quarters) ? String(quarters) : quarters.toFixed(2).replace(/0$/, '');
+  const rounded = Math.round(quarters * 100) / 100;
+  const display = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/0$/, '');
   return `${display}/${total} phách`;
 }
 
-export function durationName(duration: BaseDuration, dotted?: boolean): string {
+export function durationName(duration: BaseDuration, dotted?: boolean, tuplet?: 3): string {
   const base = DURATIONS.find(item => item.ticks === duration)?.name ?? '';
-  return dotted && canDotDuration(duration) ? `${base} chấm dôi` : base;
+  const dotPart = dotted && canDotDuration(duration) ? `${base} chấm dôi` : base;
+  return tuplet === 3 ? `${dotPart} (chùm ba)` : dotPart;
+}
+
+/**
+ * Returns the effective KeySignature at a given measure index, accounting for mid-song modulations (`measure.keyChange`).
+ */
+export function effectiveKeyAtMeasure(
+  score: { key: KeySignature; measures: Measure[] },
+  measureIndex: number,
+): KeySignature {
+  let active = score.key;
+  const limit = Math.min(measureIndex, score.measures.length - 1);
+  for (let i = 0; i <= limit; i++) {
+    const kc = score.measures[i]?.keyChange;
+    if (kc) active = kc;
+  }
+  return active;
 }
 
 /**
@@ -327,8 +352,126 @@ export function getCarriedTiePitch(measures: Measure[], measureIndex: number): P
   return null;
 }
 
+export type SlurSpan = {
+  startMeasure: number;
+  startEntry: number;
+  endMeasure: number;
+  endEntry: number;
+};
+
+export type MeasureSlurSegment = {
+  /** Entry index in this measure where arc starts, or null when carried in from previous bar */
+  startEntry: number | null;
+  /** Entry index in this measure where arc ends, or null when continuing into next bar */
+  endEntry: number | null;
+  /** True if arc should curve above the notes; false if below */
+  above: boolean;
+};
+
 /**
- * Finds the next lyric-eligible note position (skips rests and tied continuation notes).
+ * Resolves all matched slur spans across measures.
+ */
+export function computeSlurSpans(measures: Measure[]): SlurSpan[] {
+  const spans: SlurSpan[] = [];
+  let open: { startMeasure: number; startEntry: number } | null = null;
+
+  for (let m = 0; m < measures.length; m++) {
+    const entries = measures[m]?.entries ?? [];
+    for (let e = 0; e < entries.length; e++) {
+      const slur = entries[e].slur;
+      if (slur === 'start') {
+        open = { startMeasure: m, startEntry: e };
+      } else if (slur === 'end' && open) {
+        spans.push({
+          startMeasure: open.startMeasure,
+          startEntry: open.startEntry,
+          endMeasure: m,
+          endEntry: e,
+        });
+        open = null;
+      }
+    }
+  }
+
+  return spans;
+}
+
+/**
+ * True when (measureIndex, entryIndex) is a non-initial pitched note inside a slur span
+ * (a melisma continuation note that shares the first note's lyric syllable).
+ */
+export function isSlurContinuation(
+  measures: Measure[],
+  measureIndex: number,
+  entryIndex: number,
+): boolean {
+  const current = measures[measureIndex]?.entries[entryIndex];
+  if (!current?.pitch) return false;
+  const spans = computeSlurSpans(measures);
+  for (const span of spans) {
+    const afterStart =
+      measureIndex > span.startMeasure ||
+      (measureIndex === span.startMeasure && entryIndex > span.startEntry);
+    const atOrBeforeEnd =
+      measureIndex < span.endMeasure ||
+      (measureIndex === span.endMeasure && entryIndex <= span.endEntry);
+    if (afterStart && atOrBeforeEnd) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** True when a note should inherit the preceding syllable (either tied or inside a slur melisma). */
+export function isLyricContinuation(
+  measures: Measure[],
+  measureIndex: number,
+  entryIndex: number,
+): boolean {
+  return (
+    isTiedContinuation(measures, measureIndex, entryIndex) ||
+    isSlurContinuation(measures, measureIndex, entryIndex)
+  );
+}
+
+/**
+ * Computes visual slur arc segments intersecting `measureIndex` (handles both intra-bar and cross-bar slurs).
+ */
+export function getMeasureSlurSegments(
+  measures: Measure[],
+  measureIndex: number,
+): MeasureSlurSegment[] {
+  const spans = computeSlurSpans(measures);
+  const segments: MeasureSlurSegment[] = [];
+
+  for (const span of spans) {
+    if (measureIndex < span.startMeasure || measureIndex > span.endMeasure) continue;
+    const startEntry = measureIndex === span.startMeasure ? span.startEntry : null;
+    const endEntry = measureIndex === span.endMeasure ? span.endEntry : null;
+
+    // Decide arc side based on average pitch of notes inside this measure's segment
+    const entries = measures[measureIndex]?.entries ?? [];
+    const fromIdx = startEntry ?? 0;
+    const toIdx = endEntry ?? Math.max(0, entries.length - 1);
+    let stepSum = 0;
+    let count = 0;
+    for (let i = fromIdx; i <= toIdx; i++) {
+      if (entries[i]?.pitch) {
+        stepSum += entries[i].pitch!.step;
+        count++;
+      }
+    }
+    const avgStep = count > 0 ? stepSum / count : 6;
+    // Place slur opposite stems: if stems mostly go up (avgStep < 6), put slur below or cleanly above
+    const above = avgStep >= 6;
+    segments.push({ startEntry, endEntry, above });
+  }
+
+  return segments;
+}
+
+/**
+ * Finds the next lyric-eligible note position (skips rests, tied continuations, and slur melisma continuations).
  */
 export function findNextLyricPosition(
   measures: Measure[],
@@ -339,12 +482,53 @@ export function findNextLyricPosition(
     const entries = measures[m]?.entries ?? [];
     const start = m === measureIndex ? entryIndex + 1 : 0;
     for (let e = start; e < entries.length; e++) {
-      if (entries[e].pitch !== null && !isTiedContinuation(measures, m, e)) {
+      if (entries[e].pitch !== null && !isLyricContinuation(measures, m, e)) {
         return { measureIndex: m, entryIndex: e };
       }
     }
   }
   return null;
+}
+
+/**
+ * Returns whether the given note has an extender line (`___`) in the specified verse
+ * (i.e. it starts a slur or tie chain that covers one or more following notes).
+ */
+export function getMelismaEndIndexInMeasure(
+  measures: Measure[],
+  measureIndex: number,
+  entryIndex: number,
+): { endEntryInMeasure: number | null; continuesPastBar: boolean } {
+  const entries = measures[measureIndex]?.entries ?? [];
+  if (!entries[entryIndex]?.pitch) {
+    return { endEntryInMeasure: null, continuesPastBar: false };
+  }
+
+  let lastCont = -1;
+  let continuesPastBar = false;
+  for (let e = entryIndex + 1; e < entries.length; e++) {
+    if (entries[e].pitch === null) break;
+    if (isLyricContinuation(measures, measureIndex, e)) {
+      lastCont = e;
+    } else {
+      break;
+    }
+  }
+
+  // Check if melisma continues across the barline into the next measure
+  if (
+    (lastCont === entries.length - 1 || entryIndex === entries.length - 1) &&
+    measureIndex + 1 < measures.length &&
+    measures[measureIndex + 1].entries.length > 0 &&
+    isLyricContinuation(measures, measureIndex + 1, 0)
+  ) {
+    continuesPastBar = true;
+  }
+
+  return {
+    endEntryInMeasure: lastCont >= 0 ? lastCont : null,
+    continuesPastBar,
+  };
 }
 
 export function scoreOutOfRangeStats(measures: Measure[]): {

@@ -1,18 +1,25 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import {
+  BarlineEnd,
+  computeHairpinSpans,
+  effectiveKeyAtMeasure,
   formatBeatCount,
   getCarriedTiePitch,
+  getMeasureSlurSegments,
+  getMelismaEndIndexInMeasure,
   measureLength,
   Pitch,
+  samePitch,
   Score,
+  shortKeyLabel,
 } from '../score';
 import {
   DEFAULT_DISPLAY_SETTINGS,
   DisplaySettings,
   resolveMeasuresPerRow,
 } from '../services/displaySettings';
-import { Staff } from '../Staff';
+import { LyricExtenderInfo, MeasureHairpinSegment, Staff } from '../Staff';
 import { fonts, palette } from '../theme';
 
 export type SheetViewMode = 'system' | 'focus';
@@ -30,6 +37,51 @@ type Props = {
   onSelectChord?: (measureIndex: number, entryIndex: number) => void;
   onAddNote?: (measureIndex: number, pitch: Pitch) => void;
 };
+
+function computeMeasureDerivedProps(score: Score, mIdx: number) {
+  const measure = score.measures[mIdx];
+  const nextMeasure = score.measures[mIdx + 1];
+  const isLastInScore = mIdx === score.measures.length - 1;
+  const carriedTie = getCarriedTiePitch(score.measures, mIdx);
+
+  // Check outgoing cross-bar tie
+  const lastEntry = measure.entries[measure.entries.length - 1];
+  const nextFirst = nextMeasure?.entries[0];
+  const outgoingTieCrossBar = Boolean(
+    lastEntry?.tieToNext &&
+      lastEntry.pitch &&
+      nextFirst?.pitch &&
+      samePitch(lastEntry.pitch, nextFirst.pitch),
+  );
+
+  // Effective barlineEnd: if next measure changes key and this bar has default barline, show double barline '||'
+  let barlineEnd: BarlineEnd | undefined = measure.barlineEnd;
+  if (!barlineEnd && nextMeasure?.keyChange) {
+    barlineEnd = 'double';
+  } else if (!barlineEnd && isLastInScore) {
+    barlineEnd = 'final';
+  }
+
+  const slurSegments = getMeasureSlurSegments(score.measures, mIdx);
+
+  // Melisma lyric extender lines per entry
+  const lyricExtenders: Record<number, LyricExtenderInfo> = {};
+  for (let e = 0; e < measure.entries.length; e++) {
+    const info = getMelismaEndIndexInMeasure(score.measures, mIdx, e);
+    if (info.endEntryInMeasure !== null || info.continuesPastBar) {
+      lyricExtenders[e] = info;
+    }
+  }
+
+  return {
+    effectiveKey: effectiveKeyAtMeasure(score, mIdx),
+    carriedTie,
+    outgoingTieCrossBar,
+    barlineEnd,
+    slurSegments,
+    lyricExtenders,
+  };
+}
 
 export function ScoreSheet({
   score,
@@ -51,12 +103,27 @@ export function ScoreSheet({
   const measuresPerRow = resolveMeasuresPerRow(displaySettings.measuresPerRow, effectiveWidth);
   const { musicFont, showChords, showLyrics } = displaySettings;
 
+  const allHairpins = useMemo(() => computeHairpinSpans(score.measures), [score.measures]);
+
+  function getHairpinsForMeasure(mIdx: number): MeasureHairpinSegment[] {
+    const segs: MeasureHairpinSegment[] = [];
+    for (const span of allHairpins) {
+      if (mIdx < span.startMeasure || mIdx > span.endMeasure) continue;
+      segs.push({
+        kind: span.kind,
+        startEntry: mIdx === span.startMeasure ? span.startEntry : null,
+        endEntry: mIdx === span.endMeasure ? span.endEntry : null,
+      });
+    }
+    return segs;
+  }
+
   if (viewMode === 'focus' && !readOnly) {
     const measure = score.measures[activeMeasure];
     if (!measure) return null;
     const isPickup = Boolean(score.pickup && activeMeasure === 0);
     const displayNum = score.pickup ? activeMeasure : activeMeasure + 1;
-    const carriedTie = getCarriedTiePitch(score.measures, activeMeasure);
+    const derived = computeMeasureDerivedProps(score, activeMeasure);
 
     return (
       <View style={[styles.focusCard, styles.activeHighlight]}>
@@ -70,6 +137,13 @@ export function ScoreSheet({
                 <Text style={styles.sectionChipText}>{measure.section}</Text>
               </View>
             ) : null}
+            {measure.keyChange ? (
+              <View style={styles.keyChip}>
+                <Text style={styles.keyChipText}>
+                  Đổi giọng → {shortKeyLabel(measure.keyChange)}
+                </Text>
+              </View>
+            ) : null}
           </View>
           <Text style={styles.meta}>
             {formatBeatCount(measureLength(measure.entries), score.meter)}
@@ -79,7 +153,7 @@ export function ScoreSheet({
         <Staff
           entries={measure.entries}
           meter={score.meter}
-          keySignature={score.key}
+          keySignature={derived.effectiveKey}
           verseCount={score.verseCount}
           selectedEntry={selectedEntry}
           activeVerse={activeVerse}
@@ -92,7 +166,17 @@ export function ScoreSheet({
           showVerseNumbers
           isLastMeasure={activeMeasure === score.measures.length - 1}
           isPickup={isPickup}
-          carriedTiePitch={carriedTie}
+          keyChangeLabel={measure.keyChange ? shortKeyLabel(measure.keyChange) : undefined}
+          expressionText={measure.expression}
+          barlineStart={measure.barlineStart}
+          barlineEnd={derived.barlineEnd}
+          ending={measure.ending}
+          navigation={measure.navigation}
+          carriedTiePitch={derived.carriedTie}
+          outgoingTieCrossBar={derived.outgoingTieCrossBar}
+          slurSegments={derived.slurSegments}
+          hairpinSegments={getHairpinsForMeasure(activeMeasure)}
+          lyricExtenders={derived.lyricExtenders}
           onAdd={pitch => onAddNote?.(activeMeasure, pitch)}
           onSelect={entryIdx => onSelectEntry?.(activeMeasure, entryIdx)}
           onSelectChord={entryIdx => onSelectChord?.(activeMeasure, entryIdx)}
@@ -139,10 +223,15 @@ export function ScoreSheet({
             const isPickup = Boolean(score.pickup && mIdx === 0);
             const isActive = !readOnly && mIdx === activeMeasure;
             const displayNum = score.pickup ? mIdx : mIdx + 1;
-            const carriedTie = getCarriedTiePitch(score.measures, mIdx);
+            const derived = computeMeasureDerivedProps(score, mIdx);
+            const hasMidKeyChange = Boolean(measure.keyChange && !isFirstInScore);
 
-            // First measure in each line gets slightly wider flex weight for clef + key + meter
-            const flexWeight = isFirstInRow ? (dense ? 1.32 : 1.45) : 1;
+            // First measure in each line (or mid-song keyChange measure) gets extra flex weight for key signature
+            const flexWeight = isFirstInRow
+              ? dense ? 1.32 : 1.45
+              : hasMidKeyChange
+                ? 1.24
+                : 1;
 
             return (
               <Pressable
@@ -158,7 +247,7 @@ export function ScoreSheet({
                 <Staff
                   entries={measure.entries}
                   meter={score.meter}
-                  keySignature={score.key}
+                  keySignature={derived.effectiveKey}
                   verseCount={score.verseCount}
                   selectedEntry={isActive ? selectedEntry : null}
                   activeVerse={activeVerse}
@@ -166,14 +255,24 @@ export function ScoreSheet({
                   showChords={showChords}
                   showLyrics={showLyrics}
                   showClef={isFirstInRow}
-                  showKeySignature={isFirstInRow}
+                  showKeySignature={isFirstInRow || hasMidKeyChange}
                   showMeter={isFirstInScore}
                   showVerseNumbers={isFirstInRow}
                   isLastMeasure={isLastInScore}
                   isPickup={isPickup}
                   sectionLabel={measure.section}
+                  keyChangeLabel={hasMidKeyChange && measure.keyChange ? shortKeyLabel(measure.keyChange) : undefined}
+                  expressionText={measure.expression}
                   measureNumber={displayNum}
-                  carriedTiePitch={carriedTie}
+                  barlineStart={measure.barlineStart}
+                  barlineEnd={derived.barlineEnd}
+                  ending={measure.ending}
+                  navigation={measure.navigation}
+                  carriedTiePitch={derived.carriedTie}
+                  outgoingTieCrossBar={derived.outgoingTieCrossBar}
+                  slurSegments={derived.slurSegments}
+                  hairpinSegments={getHairpinsForMeasure(mIdx)}
+                  lyricExtenders={derived.lyricExtenders}
                   compact
                   dense={dense}
                   onAdd={
@@ -279,6 +378,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    flexWrap: 'wrap',
   },
   measureLabel: {
     color: palette.ink,
@@ -293,6 +393,17 @@ const styles = StyleSheet.create({
   },
   sectionChipText: {
     color: palette.ink,
+    fontFamily: fonts.strong,
+    fontSize: 11,
+  },
+  keyChip: {
+    backgroundColor: palette.accentSoft,
+    borderRadius: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  keyChipText: {
+    color: palette.accent,
     fontFamily: fonts.strong,
     fontSize: 11,
   },

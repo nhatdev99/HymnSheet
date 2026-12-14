@@ -37,14 +37,40 @@ function pitchClassToChordRoot(pc: number, preferFlats: boolean): string {
   return preferFlats ? FLAT_PC_NAMES[idx] : SHARP_PC_NAMES[idx];
 }
 
+const SUPERSCRIPT_MAP: Record<string, string> = {
+  '⁰': '0',
+  '¹': '1',
+  '²': '2',
+  '³': '3',
+  '⁴': '4',
+  '⁵': '5',
+  '⁶': '6',
+  '⁷': '7',
+  '⁸': '8',
+  '⁹': '9',
+  '⁺': '+',
+  '⁻': '-',
+};
+
 /**
- * Normalizes a user-typed or scanned chord symbol into clean international format, e.g. "g/b" -> "G/B".
+ * Normalizes a user-typed or scanned chord symbol into clean international format,
+ * e.g. "g/b" -> "G/B", "A m⁹ / G" -> "Am9/G", "E♭ sus⁴" -> "Ebsus4", "F♯°⁷" -> "F#dim7".
  */
 export function normalizeChordSymbol(raw: string): string | undefined {
-  const trimmed = raw.trim().replace(/\s+/g, '').replace(/♯/g, '#').replace(/♭/g, 'b');
-  if (!trimmed) return undefined;
-  const match = /^([A-Ga-g])([#b]?)(.*?)(?:\/([A-Ga-g])([#b]?))?$/.exec(trimmed);
-  if (!match) return trimmed;
+  let cleaned = raw
+    .trim()
+    .replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]/g, ch => SUPERSCRIPT_MAP[ch] ?? ch)
+    .replace(/♯/g, '#')
+    .replace(/♭/g, 'b')
+    .replace(/[°º]/g, 'dim')
+    .replace(/ø/g, 'm7b5')
+    .replace(/[Δ△]/g, 'maj7')
+    .replace(/\s+/g, '');
+  if (!cleaned) return undefined;
+  // Normalize common uppercase/lowercase quality variants
+  cleaned = cleaned.replace(/^([A-Ga-g][#b]?)MIN/i, '$1m');
+  const match = /^([A-Ga-g])([#b]?)(.*?)(?:\/([A-Ga-g])([#b]?))?$/.exec(cleaned);
+  if (!match) return cleaned;
   const [, rootLetter, rootAcc, quality, bassLetter, bassAcc] = match;
   const root = `${rootLetter.toUpperCase()}${rootAcc}`;
   const bass = bassLetter ? `/${bassLetter.toUpperCase()}${bassAcc ?? ''}` : '';
@@ -105,9 +131,18 @@ function clampPitchToRenderable(pitch: Pitch, preferFlats: boolean): Pitch {
   return midiToPitch(midi, preferFlats);
 }
 
+function transposeKeySignature(key: KeySignature, semitones: number): KeySignature {
+  const oldTonic = keyTonic(key);
+  const nextPc = mod(oldTonic.pc + semitones, 12);
+  return {
+    fifths: preferredFifthsForPitchClass(nextPc, key.mode),
+    mode: key.mode,
+  };
+}
+
 /**
- * Transposes an entire score (key signature, all pitches with proper spelling, and all chord symbols)
- * by a number of semitones. Lyrics, rhythms, ties, and sections are preserved intact.
+ * Transposes an entire score (key signature, any mid-song keyChanges, all pitches with proper spelling,
+ * and all chord symbols) by a number of semitones. Lyrics, rhythms, ties, slurs, and symbols are preserved intact.
  */
 export function transposeScore(score: Score, semitones: number, targetKeyOverride?: KeySignature): TransposeResult {
   if (semitones === 0 && !targetKeyOverride) {
@@ -122,40 +157,46 @@ export function transposeScore(score: Score, semitones: number, targetKeyOverrid
     };
   }
 
-  const oldTonic = keyTonic(score.key);
-  const nextPc = mod(oldTonic.pc + semitones, 12);
-  const nextKey: KeySignature = targetKeyOverride ?? {
-    fifths: preferredFifthsForPitchClass(nextPc, score.key.mode),
-    mode: score.key.mode,
-  };
-  const preferFlats = nextKey.fifths < 0;
-  const dStep = computeDiatonicDelta(score.key, nextKey, semitones);
+  const nextKey: KeySignature = targetKeyOverride ?? transposeKeySignature(score.key, semitones);
+
+  let activeOldKey = score.key;
+  let activeNewKey = nextKey;
+  let activePreferFlats = activeNewKey.fifths < 0;
+  let activeDStep = computeDiatonicDelta(activeOldKey, activeNewKey, semitones);
 
   let notesChanged = 0;
   let chordsChanged = 0;
 
-  const measures = score.measures.map(measure => ({
-    ...measure,
-    entries: measure.entries.map(entry => {
+  const measures = score.measures.map(measure => {
+    let nextKeyChange = measure.keyChange;
+    if (measure.keyChange) {
+      activeOldKey = measure.keyChange;
+      nextKeyChange = transposeKeySignature(measure.keyChange, semitones);
+      activeNewKey = nextKeyChange;
+      activePreferFlats = activeNewKey.fifths < 0;
+      activeDStep = computeDiatonicDelta(activeOldKey, activeNewKey, semitones);
+    }
+
+    const entries = measure.entries.map(entry => {
       let nextPitch = entry.pitch;
       if (entry.pitch) {
         const targetMidi = pitchToMidi(entry.pitch) + semitones;
-        const candidateStep = entry.pitch.step + dStep;
+        const candidateStep = entry.pitch.step + activeDStep;
         const neededAlter = targetMidi - naturalMidiForStep(candidateStep);
 
         if (neededAlter === -1 || neededAlter === 0 || neededAlter === 1) {
           nextPitch = { step: candidateStep, alter: neededAlter as Accidental };
         } else {
           // Respell chromatic tones that would otherwise require a double accidental
-          nextPitch = midiToPitch(targetMidi, preferFlats);
+          nextPitch = midiToPitch(targetMidi, activePreferFlats);
         }
-        nextPitch = clampPitchToRenderable(nextPitch, preferFlats);
+        nextPitch = clampPitchToRenderable(nextPitch, activePreferFlats);
         notesChanged++;
       }
 
       let nextChord = entry.chord;
       if (entry.chord) {
-        nextChord = transposeChordSymbol(entry.chord, semitones, preferFlats);
+        nextChord = transposeChordSymbol(entry.chord, semitones, activePreferFlats);
         chordsChanged++;
       }
 
@@ -164,8 +205,14 @@ export function transposeScore(score: Score, semitones: number, targetKeyOverrid
         pitch: nextPitch,
         chord: nextChord,
       };
-    }),
-  }));
+    });
+
+    return {
+      ...measure,
+      ...(nextKeyChange ? { keyChange: nextKeyChange } : {}),
+      entries,
+    };
+  });
 
   const stats = scoreOutOfRangeStats(measures);
   return {

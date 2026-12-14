@@ -17,6 +17,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { BrandLogo } from './components/BrandLogo';
 import { Button } from './components/Button';
 import { ChordPanel } from './components/ChordPanel';
 import { ExportModal } from './components/ExportModal';
@@ -26,6 +27,7 @@ import { NoteInspector } from './components/NoteInspector';
 import { ScanScreen } from './components/ScanScreen';
 import { ScoreSheet, SheetViewMode } from './components/ScoreSheet';
 import { SettingsModal } from './components/SettingsModal';
+import { SymbolPanel } from './components/SymbolPanel';
 import { TransposeBar } from './components/TransposeBar';
 import {
   Accidental,
@@ -33,6 +35,7 @@ import {
   canDotDuration,
   createScore,
   duplicateScore,
+  effectiveKeyAtMeasure,
   Entry,
   fitsMeasure,
   keyLabel,
@@ -210,18 +213,14 @@ function Workspace() {
               />
             ) : (
               <>
-                <View style={styles.logo}>
-                  <Text style={styles.logoText}>{'\uE1D7'}</Text>
-                </View>
+                <BrandLogo size={36} variant="dark" animateOnMount />
                 <Text style={styles.brand}>HymnSheet</Text>
               </>
             )}
 
             {score && !compactHeader && (
               <>
-                <View style={styles.logo}>
-                  <Text style={styles.logoText}>{'\uE1D7'}</Text>
-                </View>
+                <BrandLogo size={34} variant="dark" />
                 <Text style={styles.brand}>HymnSheet</Text>
               </>
             )}
@@ -330,6 +329,7 @@ function Workspace() {
       <ExportModal
         visible={Boolean(exportTarget)}
         score={exportTarget}
+        displaySettings={displaySettings}
         onClose={() => setExportTarget(null)}
       />
     </View>
@@ -606,7 +606,7 @@ function Editor({
 
   function handleChangeTab(tab: InspectorTab) {
     setActiveTab(tab);
-    if (!wide && (tab === 'lyrics' || tab === 'chords')) {
+    if (!wide && (tab === 'lyrics' || tab === 'chords' || tab === 'symbols')) {
       setDrawerOpen(true);
     }
   }
@@ -675,6 +675,8 @@ function Editor({
     onChange({ ...score, pickup: !score.pickup, updatedAt: Date.now() });
   }
 
+  const activeMeasureKey = effectiveKeyAtMeasure(score, safeMeasureIndex);
+
   const inspectorBody = (
     <>
       {activeTab === 'notes' && (
@@ -683,7 +685,7 @@ function Editor({
           duration={duration}
           dotted={dotted}
           accidental={accidental}
-          keySignature={score.key}
+          keySignature={activeMeasureKey}
           measureIndex={safeMeasureIndex}
           isPickup={Boolean(score.pickup)}
           sectionLabel={activeMeasure?.section ?? ''}
@@ -719,6 +721,15 @@ function Editor({
           onChangeScore={onChange}
         />
       )}
+
+      {activeTab === 'symbols' && (
+        <SymbolPanel
+          score={score}
+          measureIndex={safeMeasureIndex}
+          entryIndex={entryIndex}
+          onChangeScore={onChange}
+        />
+      )}
     </>
   );
 
@@ -727,7 +738,9 @@ function Editor({
       ? 'Chi tiết nốt nhạc & ô nhịp'
       : activeTab === 'lyrics'
         ? 'Viết lời bài hát'
-        : 'Gợi ý & chọn hợp âm';
+        : activeTab === 'chords'
+          ? 'Gợi ý & chọn hợp âm'
+          : 'Ký hiệu nhạc lý & Lặp lại';
 
   return (
     <KeyboardAvoidingView
@@ -903,8 +916,9 @@ function Editor({
                   {(
                     [
                       { id: 'notes' as InspectorTab, label: 'Nốt nhạc' },
-                      { id: 'lyrics' as InspectorTab, label: 'Lời bài hát' },
+                      { id: 'lyrics' as InspectorTab, label: 'Lời' },
                       { id: 'chords' as InspectorTab, label: 'Hợp âm' },
+                      { id: 'symbols' as InspectorTab, label: 'Ký hiệu' },
                     ]
                   ).map(tab => (
                     <View key={tab.id} style={styles.tabItem}>

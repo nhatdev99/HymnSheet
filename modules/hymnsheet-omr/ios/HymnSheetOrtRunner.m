@@ -433,6 +433,7 @@ static double estimateAttentionX(const OrtApi *api,
       @"pitchId": @((NSInteger)nextPitch),
       @"liftId": @((NSInteger)nextLift),
       @"positionId": @((NSInteger)nextPos),
+      @"articulationId": @((NSInteger)nextArt),
       @"slurId": @((NSInteger)nextSlur),
       @"xNorm": @(xNorm)
     }];

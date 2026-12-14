@@ -10,14 +10,25 @@ import {
 import { normalizeChordSymbol } from './transpose';
 import type {
   Accidental,
+  Articulation,
+  BarlineEnd,
+  BarlineStart,
   BaseDuration,
+  BreathMark,
+  DynamicLevel,
   Entry,
+  HairpinMark,
   KeySignature,
   Measure,
   Meter,
+  NavigationMark,
+  Ornament,
   Pitch,
   ScanResult,
   Score,
+  SlurMark,
+  TupletType,
+  VoltaEnding,
 } from './types';
 
 function decodeXmlEntities(text: string): string {
@@ -70,10 +81,24 @@ function quantizeDurationTicks(rawSixteenths: number): { duration: BaseDuration;
   return best.dotted ? { duration: best.duration, dotted: true } : { duration: best.duration };
 }
 
+function typeTagToBaseDuration(typeTag: string | null): BaseDuration | null {
+  switch ((typeTag ?? '').toLowerCase()) {
+    case 'whole': return 16;
+    case 'half': return 8;
+    case 'quarter': return 4;
+    case 'eighth': return 2;
+    case '16th': return 1;
+    default: return null;
+  }
+}
+
 function mapHarmonyKind(kind: string | null): string {
   switch ((kind ?? '').toLowerCase()) {
     case 'minor': return 'm';
     case 'dominant': return '7';
+    case 'dominant-ninth': return '9';
+    case 'minor-ninth': return 'm9';
+    case 'major-ninth': return 'add9';
     case 'major-seventh': return 'maj7';
     case 'minor-seventh': return 'm7';
     case 'diminished': return 'dim';
@@ -113,18 +138,19 @@ function fitTicksIntoEntries(entries: Entry[], capacity: number): { entries: Ent
 
   for (const entry of entries) {
     const len = entryTicks(entry);
-    if (used + len <= capacity) {
+    if (used + len <= capacity + 1e-4) {
       out.push(entry);
       used += len;
     } else {
       const remaining = capacity - used;
       if (remaining >= 1) {
         const quantized = quantizeDurationTicks(remaining);
-        if (entryTicks(quantized) <= remaining) {
+        if (entryTicks(quantized) <= remaining + 1e-4) {
           out.push({
             ...entry,
             duration: quantized.duration,
             dotted: quantized.dotted && canDotDuration(quantized.duration) ? true : undefined,
+            tuplet: undefined,
           });
           used += entryTicks(quantized);
         }
@@ -135,9 +161,45 @@ function fitTicksIntoEntries(entries: Entry[], capacity: number): { entries: Ent
   return { entries: out, trimmed };
 }
 
+function parseDynamicFromDirection(block: string): DynamicLevel | undefined {
+  const dynBlock = /<dynamics\b[^>]*>([\s\S]*?)<\/dynamics>/i.exec(block);
+  if (!dynBlock) return undefined;
+  const inner = dynBlock[1].toLowerCase();
+  const order: DynamicLevel[] = ['sfz', 'pp', 'mp', 'mf', 'ff', 'p', 'f'];
+  for (const level of order) {
+    if (new RegExp(`<${level}\\s*\\/?>`).test(inner)) {
+      return level;
+    }
+  }
+  return undefined;
+}
+
+function parseHairpinFromDirection(block: string): HairpinMark | undefined {
+  const m = /<wedge\b[^>]*type\s*=\s*["']([^"']+)["']/i.exec(block);
+  if (!m) return undefined;
+  const t = m[1].toLowerCase();
+  if (t === 'crescendo') return 'cresc-start';
+  if (t === 'diminuendo') return 'dim-start';
+  if (t === 'stop') return 'end';
+  return undefined;
+}
+
+function parseNavigationFromWords(words: string): NavigationMark | undefined {
+  const w = words.trim().toLowerCase();
+  if (w === 'fine') return 'fine';
+  if (w === 'd.c. al fine') return 'dc-al-fine';
+  if (w === 'd.c. al coda') return 'dc-al-coda';
+  if (w === 'd.s. al fine') return 'ds-al-fine';
+  if (w === 'd.s. al coda') return 'ds-al-coda';
+  if (w === 'to coda') return 'to-coda';
+  return undefined;
+}
+
 /**
  * Parses an uncompressed MusicXML (.xml / .musicxml) document offline into a HymnSheet Score v2.
- * Extracts melody (voice 1 / staff 1), key, meter, dotted notes, ties, up to 4 lyric verses, and chord symbols.
+ * Extracts melody (voice 1 / staff 1), key, mid-song keyChanges, meter, dotted notes, triplets,
+ * ties, slurs, articulations, fermatas, ornaments, breath marks, dynamics, hairpins, barlines,
+ * voltas, navigation, up to 4 lyric verses, and chord symbols.
  */
 export function parseMusicXmlToScore(xmlText: string, fallbackTitle = 'Bản nhạc nhập từ tệp .xml'): ScanResult {
   const warnings: string[] = [];
@@ -168,6 +230,7 @@ export function parseMusicXmlToScore(xmlText: string, fallbackTitle = 'Bản nh�
   let divisions = 1;
   let meter: Meter = '4/4';
   let key: KeySignature = { fifths: 0, mode: 'major' };
+  let activeKey: KeySignature = { fifths: 0, mode: 'major' };
   let detectedPickup = false;
   let maxVerseSeen = 1;
   let multiVoiceWarned = false;
@@ -177,22 +240,28 @@ export function parseMusicXmlToScore(xmlText: string, fallbackTitle = 'Bản nh�
   for (let mIdx = 0; mIdx < rawMeasures.length; mIdx++) {
     const mXml = rawMeasures[mIdx];
 
-    // Check pickup attribute implicit="yes" or measure number="0"
     if (mIdx === 0 && (/implicit\s*=\s*["']yes["']/i.test(mXml) || /number\s*=\s*["']0["']/i.test(mXml))) {
       detectedPickup = true;
     }
 
-    // Parse attributes (divisions, key, time)
+    let keyChange: KeySignature | undefined;
     const attrs = matchAllBlocks(mXml, 'attributes');
     for (const attr of attrs) {
       const divStr = getTagText(attr, 'divisions');
       if (divStr && Number(divStr) > 0) divisions = Number(divStr);
 
       const fifthsStr = getTagText(attr, 'fifths');
-      if (fifthsStr !== null && mIdx === 0) {
+      if (fifthsStr !== null) {
         const fifths = Math.max(-7, Math.min(7, Math.trunc(Number(fifthsStr))));
         const modeStr = (getTagText(attr, 'mode') ?? 'major').toLowerCase();
-        key = { fifths, mode: modeStr === 'minor' ? 'minor' : 'major' };
+        const parsedKey: KeySignature = { fifths, mode: modeStr === 'minor' ? 'minor' : 'major' };
+        if (mIdx === 0) {
+          key = parsedKey;
+          activeKey = parsedKey;
+        } else if (parsedKey.fifths !== activeKey.fifths || parsedKey.mode !== activeKey.mode) {
+          keyChange = parsedKey;
+          activeKey = parsedKey;
+        }
       }
 
       const beats = getTagText(attr, 'beats');
@@ -207,18 +276,64 @@ export function parseMusicXmlToScore(xmlText: string, fallbackTitle = 'Bản nh�
       }
     }
 
-    // Optional section label from <rehearsal>
-    const section = getTagText(mXml, 'rehearsal') ?? undefined;
+    // Parse barlines (left & right) and volta endings
+    let barlineStart: BarlineStart | undefined;
+    let barlineEnd: BarlineEnd | undefined;
+    let ending: VoltaEnding | undefined;
+    const barlineBlocks = matchAllBlocks(mXml, 'barline');
+    for (const bBlock of barlineBlocks) {
+      const isLeft = /location\s*=\s*["']left["']/i.test(bBlock);
+      const barStyle = (getTagText(bBlock, 'bar-style') ?? '').toLowerCase();
+      const repeatForward = /<repeat\b[^>]*direction\s*=\s*["']forward["']/i.test(bBlock);
+      const repeatBackward = /<repeat\b[^>]*direction\s*=\s*["']backward["']/i.test(bBlock);
+      const endingMatch = /<ending\b[^>]*number\s*=\s*["']([^"']+)["']/i.exec(bBlock);
 
-    // Walk sequential tokens (<harmony> and <note>) in document order so harmonies bind to the following note
-    const tokenRe = /<(harmony|note)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi;
+      if (endingMatch) {
+        const num = endingMatch[1].trim();
+        if (num === '1' || num === '2' || num === '1,2') ending = num;
+      }
+      if (isLeft && repeatForward) {
+        barlineStart = 'repeat-start';
+      } else if (!isLeft) {
+        if (repeatBackward) barlineEnd = 'repeat-end';
+        else if (barStyle === 'light-light') barlineEnd = 'double';
+        else if (barStyle === 'light-heavy' && mIdx < rawMeasures.length - 1) barlineEnd = 'final';
+      }
+    }
+
+    const section = getTagText(mXml, 'rehearsal') ?? undefined;
+    let navigation: NavigationMark | undefined;
+    let expression: string | undefined;
+
+    // Walk sequential tokens (<direction>, <harmony>, and <note>) in document order
+    const tokenRe = /<(direction|harmony|note)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi;
     let pendingChord: string | undefined;
+    let pendingDynamic: DynamicLevel | undefined;
+    let pendingHairpin: HairpinMark | undefined;
     const rawEntries: Entry[] = [];
     let match: RegExpExecArray | null;
 
     while ((match = tokenRe.exec(mXml)) !== null) {
       const tag = match[1].toLowerCase();
       const block = match[0];
+
+      if (tag === 'direction') {
+        if (/<segno\b/i.test(block)) navigation = 'segno';
+        else if (/<coda\b/i.test(block)) navigation = 'coda';
+
+        const dyn = parseDynamicFromDirection(block);
+        if (dyn) pendingDynamic = dyn;
+        const hp = parseHairpinFromDirection(block);
+        if (hp) pendingHairpin = hp;
+
+        const words = getTagText(block, 'words');
+        if (words) {
+          const nav = parseNavigationFromWords(words);
+          if (nav) navigation = nav;
+          else if (/font-style\s*=\s*["']italic["']/i.test(block)) expression = words.slice(0, 48);
+        }
+        continue;
+      }
 
       if (tag === 'harmony') {
         pendingChord = parseHarmonyBlock(block);
@@ -252,9 +367,25 @@ export function parseMusicXmlToScore(xmlText: string, fallbackTitle = 'Bản nh�
       if (/<grace\b/i.test(block)) continue;
 
       const isRest = /<rest\b/i.test(block);
-      const durText = getTagText(block, 'duration');
-      const rawSixteenths = durText ? (Number(durText) / divisions) * 4 : 4;
-      const { duration, dotted } = quantizeDurationTicks(rawSixteenths);
+      const isTriplet =
+        /<time-modification\b[\s\S]*?<actual-notes>\s*3\s*<\/actual-notes>[\s\S]*?<normal-notes>\s*2\s*<\/normal-notes>/i.test(
+          block,
+        );
+      const tuplet: TupletType | undefined = isTriplet ? 3 : undefined;
+
+      const typeDur = typeTagToBaseDuration(getTagText(block, 'type'));
+      let duration: BaseDuration;
+      let dotted: boolean | undefined;
+      if (isTriplet && typeDur) {
+        duration = typeDur;
+        dotted = /<dot\s*\/>/i.test(block) && canDotDuration(duration) ? true : undefined;
+      } else {
+        const durText = getTagText(block, 'duration');
+        const rawSixteenths = durText ? (Number(durText) / divisions) * 4 : 4;
+        const q = quantizeDurationTicks(rawSixteenths);
+        duration = q.duration;
+        dotted = q.dotted;
+      }
 
       let pitch: Pitch | null = null;
       if (!isRest) {
@@ -280,6 +411,31 @@ export function parseMusicXmlToScore(xmlText: string, fallbackTitle = 'Bản nh�
       }
 
       const tieToNext = /<tie\s+[^>]*type\s*=\s*["']start["']/i.test(block) || undefined;
+      let slur: SlurMark | undefined;
+      if (pitch !== null) {
+        if (/<slur\b[^>]*type\s*=\s*["']start["']/i.test(block)) slur = 'start';
+        else if (/<slur\b[^>]*type\s*=\s*["']stop["']/i.test(block)) slur = 'end';
+      }
+      const fermata = /<fermata\b/i.test(block) || undefined;
+
+      let articulation: Articulation | undefined;
+      if (pitch !== null) {
+        if (/<strong-accent\b/i.test(block)) articulation = 'marcato';
+        else if (/<accent\b/i.test(block)) articulation = 'accent';
+        else if (/<staccato\b/i.test(block)) articulation = 'staccato';
+        else if (/<tenuto\b/i.test(block)) articulation = 'tenuto';
+      }
+
+      let breathAfter: BreathMark | undefined;
+      if (/<caesura\b/i.test(block)) breathAfter = 'caesura';
+      else if (/<breath-mark\b/i.test(block)) breathAfter = 'breath';
+
+      let ornament: Ornament | undefined;
+      if (pitch !== null) {
+        if (/<trill-mark\b/i.test(block)) ornament = 'trill';
+        else if (/<mordent\b/i.test(block)) ornament = 'mordent';
+        else if (/<turn\b/i.test(block)) ornament = 'turn';
+      }
 
       // Extract lyrics per verse number (1..4)
       const lyricBlocks = matchAllBlocks(block, 'lyric');
@@ -305,10 +461,20 @@ export function parseMusicXmlToScore(xmlText: string, fallbackTitle = 'Bản nh�
         duration,
         ...(dotted ? { dotted: true } : {}),
         ...(tieToNext ? { tieToNext: true } : {}),
+        ...(slur ? { slur } : {}),
+        ...(tuplet ? { tuplet } : {}),
+        ...(articulation ? { articulation } : {}),
+        ...(fermata ? { fermata: true } : {}),
+        ...(ornament ? { ornament } : {}),
+        ...(breathAfter ? { breathAfter } : {}),
+        ...(pendingDynamic ? { dynamic: pendingDynamic } : {}),
+        ...(pendingHairpin ? { hairpin: pendingHairpin } : {}),
         ...(lyrics ? { lyrics } : {}),
         ...(pendingChord ? { chord: pendingChord } : {}),
       };
       pendingChord = undefined;
+      pendingDynamic = undefined;
+      pendingHairpin = undefined;
       rawEntries.push(entry);
     }
 
@@ -318,14 +484,19 @@ export function parseMusicXmlToScore(xmlText: string, fallbackTitle = 'Bản nh�
       warnings.push(`Ô nhịp ${mIdx + 1} có tổng phách vượt nhịp ${meter}, đã tự cân chỉnh vừa khung.`);
     }
 
-    // Auto-detect pickup bar if measure 1 has fewer ticks than full meter and there are multiple measures
     const totalTicks = entries.reduce((sum, e) => sum + entryTicks(e), 0);
-    if (mIdx === 0 && rawMeasures.length > 1 && totalTicks > 0 && totalTicks < capacity) {
+    if (mIdx === 0 && rawMeasures.length > 1 && totalTicks > 0 && totalTicks < capacity - 0.5) {
       detectedPickup = true;
     }
 
     measures.push({
       ...(section ? { section } : {}),
+      ...(keyChange ? { keyChange } : {}),
+      ...(barlineStart ? { barlineStart } : {}),
+      ...(barlineEnd ? { barlineEnd } : {}),
+      ...(ending ? { ending } : {}),
+      ...(navigation ? { navigation } : {}),
+      ...(expression ? { expression } : {}),
       entries,
     });
   }

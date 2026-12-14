@@ -18,8 +18,13 @@ const QUALITIES = [
   { id: '7', label: '7' },
   { id: 'maj7', label: 'maj7' },
   { id: 'm7', label: 'm7' },
+  { id: '9', label: '9' },
+  { id: 'm9', label: 'm9' },
+  { id: 'add9', label: 'add9' },
   { id: 'sus4', label: 'sus4' },
+  { id: 'sus2', label: 'sus2' },
   { id: 'dim', label: 'dim' },
+  { id: 'dim7', label: 'dim7' },
   { id: 'aug', label: 'aug' },
 ] as const;
 

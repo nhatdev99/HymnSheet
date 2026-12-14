@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import type { Score } from '../score';
 import { keyLabel } from '../score';
+import type { DisplaySettings } from '../services/displaySettings';
 import {
   printScoreDirect,
   shareScorePdf,
@@ -22,15 +23,33 @@ import { Button } from './Button';
 type Props = {
   visible: boolean;
   score: Score | null;
+  displaySettings?: DisplaySettings;
   onClose: () => void;
 };
 
-export function ExportModal({ visible, score, onClose }: Props) {
-  const [measuresPerSystem, setMeasuresPerSystem] = useState<3 | 4>(4);
+const PRINT_BAR_CHOICES = [3, 4, 5, 6] as const;
+type PrintBars = (typeof PRINT_BAR_CHOICES)[number];
+
+export function ExportModal({ visible, score, displaySettings, onClose }: Props) {
+  const [measuresPerSystem, setMeasuresPerSystem] = useState<PrintBars>(4);
   const [showChords, setShowChords] = useState(true);
   const [showLyrics, setShowLyrics] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!visible || !displaySettings) return;
+    if (
+      displaySettings.measuresPerRow === 3 ||
+      displaySettings.measuresPerRow === 4 ||
+      displaySettings.measuresPerRow === 5 ||
+      displaySettings.measuresPerRow === 6
+    ) {
+      setMeasuresPerSystem(displaySettings.measuresPerRow);
+    }
+    setShowChords(displaySettings.showChords);
+    setShowLyrics(displaySettings.showLyrics);
+  }, [visible, displaySettings]);
 
   if (!score) return null;
 
@@ -86,18 +105,15 @@ export function ExportModal({ visible, score, onClose }: Props) {
             <View style={styles.section}>
               <Text style={styles.label}>Bố cục trang in A4 (.pdf)</Text>
               <View style={styles.row}>
-                <Button
-                  label="3 ô nhịp / dòng"
-                  compact
-                  selected={measuresPerSystem === 3}
-                  onPress={() => setMeasuresPerSystem(3)}
-                />
-                <Button
-                  label="4 ô nhịp / dòng"
-                  compact
-                  selected={measuresPerSystem === 4}
-                  onPress={() => setMeasuresPerSystem(4)}
-                />
+                {PRINT_BAR_CHOICES.map(count => (
+                  <Button
+                    key={count}
+                    label={`${count} ô / dòng`}
+                    compact
+                    selected={measuresPerSystem === count}
+                    onPress={() => setMeasuresPerSystem(count)}
+                  />
+                ))}
               </View>
               <View style={styles.row}>
                 <Button

@@ -223,6 +223,48 @@ export function parseJsonToScore(jsonText: string, fallbackTitle = 'Bản nhạc
       typeof mObj.section === 'string' && mObj.section.trim()
         ? mObj.section.trim().slice(0, 24)
         : undefined;
+    const expression =
+      typeof mObj.expression === 'string' && mObj.expression.trim()
+        ? mObj.expression.trim().slice(0, 48)
+        : undefined;
+
+    let keyChange: KeySignature | undefined;
+    if (mObj.keyChange && typeof mObj.keyChange === 'object') {
+      const kc = mObj.keyChange as Record<string, unknown>;
+      if (typeof kc.fifths === 'number' && Number.isFinite(kc.fifths)) {
+        keyChange = {
+          fifths: Math.max(-7, Math.min(7, Math.trunc(kc.fifths))),
+          mode: kc.mode === 'minor' ? 'minor' : 'major',
+        };
+      }
+    }
+
+    const barlineStart = mObj.barlineStart === 'repeat-start' ? 'repeat-start' as const : undefined;
+    const barlineEnd =
+      mObj.barlineEnd === 'single' ||
+      mObj.barlineEnd === 'double' ||
+      mObj.barlineEnd === 'repeat-start' ||
+      mObj.barlineEnd === 'repeat-end' ||
+      mObj.barlineEnd === 'repeat-both' ||
+      mObj.barlineEnd === 'final'
+        ? mObj.barlineEnd
+        : undefined;
+    const ending =
+      mObj.ending === '1' || mObj.ending === '2' || mObj.ending === '1,2'
+        ? mObj.ending
+        : undefined;
+    const navigation =
+      mObj.navigation === 'segno' ||
+      mObj.navigation === 'coda' ||
+      mObj.navigation === 'dc-al-fine' ||
+      mObj.navigation === 'dc-al-coda' ||
+      mObj.navigation === 'ds-al-fine' ||
+      mObj.navigation === 'ds-al-coda' ||
+      mObj.navigation === 'fine' ||
+      mObj.navigation === 'to-coda'
+        ? mObj.navigation
+        : undefined;
+
     const rawEntries = Array.isArray(mObj.entries) ? mObj.entries : [];
 
     const entries: Entry[] = [];
@@ -238,6 +280,43 @@ export function parseJsonToScore(jsonText: string, fallbackTitle = 'Bản nhạc
       const duration = parseDurationValue(eObj.duration);
       const dotted = Boolean(eObj.dotted) && canDotDuration(duration);
       const tieToNext = Boolean(eObj.tieToNext) && pitch !== null;
+      const slur =
+        pitch !== null && (eObj.slur === 'start' || eObj.slur === 'end') ? eObj.slur : undefined;
+      const tuplet = eObj.tuplet === 3 ? (3 as const) : undefined;
+      const articulation =
+        pitch !== null &&
+        (eObj.articulation === 'staccato' ||
+          eObj.articulation === 'accent' ||
+          eObj.articulation === 'tenuto' ||
+          eObj.articulation === 'marcato')
+          ? eObj.articulation
+          : undefined;
+      const fermata = Boolean(eObj.fermata) || undefined;
+      const ornament =
+        pitch !== null &&
+        (eObj.ornament === 'trill' || eObj.ornament === 'mordent' || eObj.ornament === 'turn')
+          ? eObj.ornament
+          : undefined;
+      const breathAfter =
+        eObj.breathAfter === 'breath' || eObj.breathAfter === 'caesura'
+          ? eObj.breathAfter
+          : undefined;
+      const dynamic =
+        eObj.dynamic === 'pp' ||
+        eObj.dynamic === 'p' ||
+        eObj.dynamic === 'mp' ||
+        eObj.dynamic === 'mf' ||
+        eObj.dynamic === 'f' ||
+        eObj.dynamic === 'ff' ||
+        eObj.dynamic === 'sfz'
+          ? eObj.dynamic
+          : undefined;
+      const hairpin =
+        eObj.hairpin === 'cresc-start' ||
+        eObj.hairpin === 'dim-start' ||
+        eObj.hairpin === 'end'
+          ? eObj.hairpin
+          : undefined;
       const chord = typeof eObj.chord === 'string' ? normalizeChordSymbol(eObj.chord) : undefined;
 
       let lyrics: string[] | undefined;
@@ -255,13 +334,21 @@ export function parseJsonToScore(jsonText: string, fallbackTitle = 'Bản nhạc
         }
       }
 
-      const len = entryTicks({ duration, dotted });
-      if (used + len <= capacity) {
+      const len = entryTicks({ duration, dotted, tuplet });
+      if (used + len <= capacity + 1e-4) {
         entries.push({
           pitch,
           duration,
           ...(dotted ? { dotted: true } : {}),
           ...(tieToNext ? { tieToNext: true } : {}),
+          ...(slur ? { slur } : {}),
+          ...(tuplet ? { tuplet } : {}),
+          ...(articulation ? { articulation } : {}),
+          ...(fermata ? { fermata: true } : {}),
+          ...(ornament ? { ornament } : {}),
+          ...(breathAfter ? { breathAfter } : {}),
+          ...(dynamic ? { dynamic } : {}),
+          ...(hairpin ? { hairpin } : {}),
           ...(lyrics ? { lyrics } : {}),
           ...(chord ? { chord } : {}),
         });
@@ -289,6 +376,12 @@ export function parseJsonToScore(jsonText: string, fallbackTitle = 'Bản nhạc
 
     measures.push({
       ...(section ? { section } : {}),
+      ...(keyChange ? { keyChange } : {}),
+      ...(barlineStart ? { barlineStart } : {}),
+      ...(barlineEnd ? { barlineEnd } : {}),
+      ...(ending ? { ending } : {}),
+      ...(navigation ? { navigation } : {}),
+      ...(expression ? { expression } : {}),
       entries,
     });
   }

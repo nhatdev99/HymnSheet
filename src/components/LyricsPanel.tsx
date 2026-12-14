@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   findNextLyricPosition,
+  isLyricContinuation,
+  isSlurContinuation,
   isTiedContinuation,
   MAX_VERSES,
   pitchLabel,
@@ -53,6 +55,8 @@ export function LyricsPanel({
   const selected = entryIndex !== null ? measure?.entries[entryIndex] : undefined;
   const tiedContinuation =
     entryIndex !== null && isTiedContinuation(score.measures, measureIndex, entryIndex);
+  const slurContinuation =
+    entryIndex !== null && isSlurContinuation(score.measures, measureIndex, entryIndex);
 
   function setVerseCount(nextCount: number) {
     const clamped = Math.max(1, Math.min(MAX_VERSES, nextCount));
@@ -129,14 +133,16 @@ export function LyricsPanel({
       const entries = score.measures[m].entries;
       const from = m === startMeasure ? startEntry : 0;
       for (let e = from; e < entries.length; e++) {
-        if (entries[e].pitch !== null && !isTiedContinuation(score.measures, m, e)) {
+        if (entries[e].pitch !== null && !isLyricContinuation(score.measures, m, e)) {
           targets.push({ mIdx: m, eIdx: e });
         }
       }
     }
 
     if (targets.length === 0) {
-      setFeedback('Không có nốt nào để rải lời (dấu lặng và nốt nối ngân sẽ được tự động bỏ qua).');
+      setFeedback(
+        'Không có nốt nào để rải lời (dấu lặng, nốt nối ngân và nốt phụ trong dấu luyến sẽ tự động bỏ qua).',
+      );
       return;
     }
 
@@ -227,6 +233,10 @@ export function LyricsPanel({
         ) : tiedContinuation ? (
           <Text style={styles.hint}>
             Nốt {pitchLabel(selected.pitch)} đang nối ngân từ nốt trước nên không cần nhập âm tiết mới.
+          </Text>
+        ) : slurContinuation ? (
+          <Text style={styles.hint}>
+            Nốt {pitchLabel(selected.pitch)} đang nằm trong dấu luyến nên tự kéo dài âm tiết trước (___). Bấm “Nốt tiếp ›” để nhảy sang âm tiết tiếp theo.
           </Text>
         ) : (
           <View style={styles.noteInputs}>
