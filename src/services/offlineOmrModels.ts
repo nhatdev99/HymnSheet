@@ -182,6 +182,10 @@ export async function scanImageOnDevice(
   try {
     const raw = await runNativeOfflineOmr(localImgUri, encoderFile.uri, decoderFile.uri);
     return decodeHomrToScore(raw, fallbackTitle);
+  } catch {
+    throw new Error(
+      'Không thể đọc bản nhạc trên máy từ trang này. Bạn có thể thử ảnh rõ nét hơn hoặc chuyển sang chế độ Qua mạng.',
+    );
   } finally {
     if (tempFile?.exists) {
       tempFile.delete();

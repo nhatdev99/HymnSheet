@@ -256,7 +256,7 @@ public class HymnSheetOmrModule: Module {
       bands.append(StaffBand(yTop: 0, yBottom: height, xLeft: 0, xRight: width))
     }
 
-    return Array(bands.prefix(10))
+    return Array(bands.prefix(12))
   }
 
   private func runStaffInference(
@@ -269,22 +269,57 @@ public class HymnSheetOmrModule: Module {
     let cropW = max(16, band.xRight - band.xLeft)
     let cropH = max(16, band.yBottom - band.yTop)
 
-    // Resize staff strip to height = 128, width multiple of 16 (<= 1280) matching homr Encoder
-    let targetH = 128
-    let rawTargetW = Int(round(Double(cropW) * Double(targetH) / Double(cropH)))
-    let clampedW = min(1280, max(64, ((rawTargetW + 15) / 16) * 16))
+    // Match liebharc/homr add_image_into_tr_omr_canvas: fixed 256 x 1280 white canvas,
+    // preserving aspect ratio, left-aligned and vertically centered.
+    let targetH = 256
+    let targetW = 1280
+    let targetRatio = Double(targetH) / Double(targetW)
+    let cropRatio = Double(cropH) / Double(cropW)
 
-    var inputFloats = [Float](repeating: 0, count: targetH * clampedW)
+    let resizedW: Int
+    let resizedH: Int
+    if cropRatio > targetRatio {
+      resizedH = targetH
+      resizedW = max(1, min(targetW, Int(Double(cropW) / Double(cropH) * Double(targetH))))
+    } else {
+      resizedW = targetW
+      resizedH = max(1, min(targetH, Int(Double(cropH) / Double(cropW) * Double(targetW))))
+    }
+    let yOffset = (targetH - resizedH) / 2
+
     let mean: Float = 0.7931
     let std: Float = 0.1738
+    let whiteNorm: Float = (1.0 - mean) / std
+    var inputFloats = [Float](repeating: whiteNorm, count: targetH * targetW)
 
-    for dy in 0..<targetH {
-      let sy = min(imgH - 1, band.yTop + (dy * cropH) / targetH)
-      let rowOffset = sy * imgW
-      for dx in 0..<clampedW {
-        let sx = min(imgW - 1, band.xLeft + (dx * cropW) / clampedW)
-        let norm = (Float(gray[rowOffset + sx]) / 255.0 - mean) / std
-        inputFloats[dy * clampedW + dx] = norm
+    // Bilinear resize from cropped staff region into (0, yOffset, resizedW, resizedH)
+    let scaleX = Double(cropW - 1) / Double(max(1, resizedW - 1))
+    let scaleY = Double(cropH - 1) / Double(max(1, resizedH - 1))
+
+    for dy in 0..<resizedH {
+      let srcY = Double(band.yTop) + Double(dy) * scaleY
+      let y0 = min(imgH - 1, max(0, Int(floor(srcY))))
+      let y1 = min(imgH - 1, y0 + 1)
+      let wy = Float(srcY - Double(y0))
+      let row0 = y0 * imgW
+      let row1 = y1 * imgW
+      let dstRow = (yOffset + dy) * targetW
+
+      for dx in 0..<resizedW {
+        let srcX = Double(band.xLeft) + Double(dx) * scaleX
+        let x0 = min(imgW - 1, max(0, Int(floor(srcX))))
+        let x1 = min(imgW - 1, x0 + 1)
+        let wx = Float(srcX - Double(x0))
+
+        let p00 = Float(gray[row0 + x0])
+        let p10 = Float(gray[row0 + x1])
+        let p01 = Float(gray[row1 + x0])
+        let p11 = Float(gray[row1 + x1])
+
+        let top = p00 + (p10 - p00) * wx
+        let bot = p01 + (p11 - p01) * wx
+        let val = top + (bot - top) * wy
+        inputFloats[dstRow + dx] = (val / 255.0 - mean) / std
       }
     }
 
@@ -292,17 +327,21 @@ public class HymnSheetOmrModule: Module {
       guard let base = buf.baseAddress else {
         throw HymnSheetOmrError.inferenceFailed("Dữ liệu khuông nhạc trống.")
       }
-      return try runner.runStaff(withInputFloats: base, height: targetH, width: clampedW)
+      return try runner.runStaff(withInputFloats: base, height: targetH, width: targetW)
     }
 
+    // Re-normalize horizontal attention coordinates from padded 1280 width back to staff width
+    let usedWidthRatio = max(0.05, Double(resizedW) / Double(targetW))
     return rawTokens.map { tok in
-      [
+      let rawX = tok["xNorm"]?.doubleValue ?? 0.0
+      let adjX = min(1.0, max(0.0, rawX / usedWidthRatio))
+      return [
         "rhythmId": tok["rhythmId"]?.intValue ?? 0,
         "pitchId": tok["pitchId"]?.intValue ?? 0,
         "liftId": tok["liftId"]?.intValue ?? 0,
         "positionId": tok["positionId"]?.intValue ?? 0,
         "slurId": tok["slurId"]?.intValue ?? 0,
-        "xNorm": tok["xNorm"]?.doubleValue ?? 0.0
+        "xNorm": adjX
       ]
     }
   }

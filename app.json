@@ -23,7 +23,12 @@
       "bundler": "metro"
     },
     "plugins": [
-      "expo-font",
+      [
+        "expo-font",
+        {
+          "fonts": ["./assets/Bravura.otf"]
+        }
+      ],
       [
         "expo-image-picker",
         {

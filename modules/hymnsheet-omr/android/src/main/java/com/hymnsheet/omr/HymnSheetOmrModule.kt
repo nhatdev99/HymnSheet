@@ -114,22 +114,35 @@ class HymnSheetOmrModule : Module() {
 
       val stavesOut = mutableListOf<Map<String, Any>>()
       try {
-        val targetH = 128
-        val rawW = (imgW.toDouble() * targetH / max(1, imgH)).roundToInt()
-        val clampedW = min(1280, max(64, ((rawW + 15) / 16) * 16))
-        val inputFloats = FloatArray(targetH * clampedW)
-        for (dy in 0 until targetH) {
-          val sy = min(imgH - 1, (dy * imgH) / targetH)
-          for (dx in 0 until clampedW) {
-            val sx = min(imgW - 1, (dx * imgW) / clampedW)
-            inputFloats[dy * clampedW + dx] = (gray[sy * imgW + sx] / 255.0f - 0.7931f) / 0.1738f
+        val targetH = 256
+        val targetW = 1280
+        val targetRatio = targetH.toDouble() / targetW.toDouble()
+        val cropRatio = imgH.toDouble() / max(1, imgW).toDouble()
+        val resizedW: Int
+        val resizedH: Int
+        if (cropRatio > targetRatio) {
+          resizedH = targetH
+          resizedW = max(1, min(targetW, (imgW.toDouble() / max(1, imgH) * targetH).toInt()))
+        } else {
+          resizedW = targetW
+          resizedH = max(1, min(targetH, (imgH.toDouble() / max(1, imgW) * targetW).toInt()))
+        }
+        val yOffset = (targetH - resizedH) / 2
+        val whiteNorm = (1.0f - 0.7931f) / 0.1738f
+        val inputFloats = FloatArray(targetH * targetW) { whiteNorm }
+        for (dy in 0 until resizedH) {
+          val sy = min(imgH - 1, (dy * imgH) / max(1, resizedH))
+          val dstRow = (yOffset + dy) * targetW
+          for (dx in 0 until resizedW) {
+            val sx = min(imgW - 1, (dx * imgW) / max(1, resizedW))
+            inputFloats[dstRow + dx] = (gray[sy * imgW + sx] / 255.0f - 0.7931f) / 0.1738f
           }
         }
 
         val encInput = OnnxTensor.createTensor(
           env,
           FloatBuffer.wrap(inputFloats),
-          longArrayOf(1, 1, targetH.toLong(), clampedW.toLong())
+          longArrayOf(1, 1, targetH.toLong(), targetW.toLong())
         )
         val encRes = encoder.run(mapOf("input" to encInput))
         val ctxTensor = encRes.get("output").get() as OnnxTensor

@@ -31,12 +31,20 @@ static int64_t argmaxFloatValue(const OrtApi *api, OrtValue *val) {
   }
   size_t elemCount = 0;
   OrtStatus *st = api->GetTensorShapeElementCount(info, &elemCount);
+  size_t lastDim = elemCount;
+  size_t dimCount = 0;
+  if (st == NULL && api->GetDimensionsCount(info, &dimCount) == NULL && dimCount > 0 && dimCount <= 4) {
+    int64_t dims[4] = {0, 0, 0, 0};
+    if (api->GetDimensions(info, dims, dimCount) == NULL && dims[dimCount - 1] > 0) {
+      lastDim = (size_t)dims[dimCount - 1];
+    }
+  }
   api->ReleaseTensorTypeAndShapeInfo(info);
   if (st != NULL) {
     api->ReleaseStatus(st);
     return 0;
   }
-  if (elemCount == 0) return 0;
+  if (elemCount == 0 || lastDim == 0) return 0;
 
   void *rawData = NULL;
   st = api->GetTensorMutableData(val, &rawData);
@@ -45,10 +53,11 @@ static int64_t argmaxFloatValue(const OrtApi *api, OrtValue *val) {
     return 0;
   }
 
-  const float *floats = (const float *)rawData;
+  size_t offset = elemCount >= lastDim ? (elemCount - lastDim) : 0;
+  const float *floats = ((const float *)rawData) + offset;
   size_t bestIdx = 0;
   float bestVal = floats[0];
-  for (size_t i = 1; i < elemCount; i++) {
+  for (size_t i = 1; i < lastDim; i++) {
     if (floats[i] > bestVal) {
       bestVal = floats[i];
       bestIdx = i;
@@ -322,7 +331,7 @@ static double estimateAttentionX(const OrtApi *api,
   int64_t shape1x1[2] = {1, 1};
   int64_t shape1[1] = {1};
   const int64_t kEosToken = 2;
-  const int kMaxSteps = 260;
+  const int kMaxSteps = 384;
   size_t widthPatches = (size_t)(width / 16);
 
   NSMutableArray<NSDictionary<NSString *, NSNumber *> *> *decoded = [NSMutableArray array];
