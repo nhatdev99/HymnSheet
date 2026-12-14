@@ -23,7 +23,7 @@ const UPPER_STEPS = Array.from(
   (_, i) => 7 + i,
 ); // C5..C6 (7..14)
 
-const SECTION_PRESETS = ['Phiên khúc', 'ĐK', 'Verse', 'Chorus', 'Coda'] as const;
+const SECTION_PRESETS = ['Phiên khúc', 'ĐK', 'Đoạn 1', 'Đoạn 2', 'Kết'] as const;
 
 type Props = {
   selected: Entry | undefined;
@@ -115,7 +115,7 @@ export function NoteInspector({
             onPress={onToggleDotted}
           />
           <Button
-            label="Nối nốt (Tie)"
+            label="Nối ngân"
             selected={Boolean(selected?.tieToNext)}
             disabled={!selected || selected.pitch === null}
             compact
@@ -194,7 +194,7 @@ export function NoteInspector({
           accessibilityLabel="Nhãn đoạn của ô nhịp"
           value={sectionLabel}
           onChangeText={onChangeSection}
-          placeholder="VD: Phiên khúc, ĐK, Verse..."
+          placeholder="VD: Phiên khúc, ĐK, Đoạn 1..."
           placeholderTextColor={p.muted}
           maxLength={24}
           style={styles.input}

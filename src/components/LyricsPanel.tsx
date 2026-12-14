@@ -136,7 +136,7 @@ export function LyricsPanel({
     }
 
     if (targets.length === 0) {
-      setFeedback('Không có nốt nào để rải lời (dấu lặng và nốt nối tie sẽ được tự động bỏ qua).');
+      setFeedback('Không có nốt nào để rải lời (dấu lặng và nốt nối ngân sẽ được tự động bỏ qua).');
       return;
     }
 
@@ -226,12 +226,12 @@ export function LyricsPanel({
           </Text>
         ) : tiedContinuation ? (
           <Text style={styles.hint}>
-            Nốt {pitchLabel(selected.pitch)} đang nối ngân (Tie) từ nốt trước nên không cần nhập âm tiết mới.
+            Nốt {pitchLabel(selected.pitch)} đang nối ngân từ nốt trước nên không cần nhập âm tiết mới.
           </Text>
         ) : (
           <View style={styles.noteInputs}>
             <Text style={styles.noteBadge}>
-              Ô {measureIndex + 1} · Nốt {pitchLabel(selected.pitch)} (gõ Space hoặc Enter để nhảy sang nốt kế)
+              Ô {measureIndex + 1} · Nốt {pitchLabel(selected.pitch)} (gõ dấu cách hoặc xuống dòng để sang nốt kế)
             </Text>
             {Array.from({ length: score.verseCount }, (_, vIdx) => (
               <View key={vIdx} style={styles.verseInputRow}>

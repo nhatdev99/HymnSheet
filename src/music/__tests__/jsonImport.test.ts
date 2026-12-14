@@ -56,6 +56,6 @@ test('parseJsonToScore handles wrapped { score }, native v2, legacy v1, and over
 });
 
 test('parseJsonToScore rejects invalid JSON with clear error', () => {
-  assert.throws(() => parseJsonToScore('{ bad json'), /cú pháp/);
-  assert.throws(() => parseJsonToScore('{}'), /measures/);
+  assert.throws(() => parseJsonToScore('{ bad json'), /định dạng/);
+  assert.throws(() => parseJsonToScore('{}'), /ô nhịp/);
 });

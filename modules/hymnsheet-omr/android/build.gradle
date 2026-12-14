@@ -1,0 +1,19 @@
+apply plugin: 'com.android.library'
+apply plugin: 'kotlin-android'
+
+group = 'com.hymnsheet.omr'
+version = '0.3.0'
+
+android {
+  namespace "com.hymnsheet.omr"
+  compileSdkVersion safeExtGet("compileSdkVersion", 35)
+  defaultConfig {
+    minSdkVersion safeExtGet("minSdkVersion", 24)
+    targetSdkVersion safeExtGet("targetSdkVersion", 35)
+  }
+}
+
+dependencies {
+  implementation project(':expo-modules-core')
+  implementation "com.microsoft.onnxruntime:onnxruntime-android:1.21.0"
+}

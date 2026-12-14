@@ -39,7 +39,7 @@ async function loadPdfJs(): Promise<PdfJsLib> {
  * Web-only: renders up to 8 pages of a selected PDF into crisp JPEG images right inside the browser
  * so each page can be selected and scanned via Cloudflare Workers AI without server-side PDF binaries.
  */
-export async function renderPdfToImages(uri: string, maxPages = 8): Promise<RenderedPdfPage[]> {
+export async function renderPdfToImages(uri: string, maxPages = 12): Promise<RenderedPdfPage[]> {
   const response = await fetch(uri);
   const buffer = await response.arrayBuffer();
   const pdfjs = await loadPdfJs();
@@ -49,7 +49,7 @@ export async function renderPdfToImages(uri: string, maxPages = 8): Promise<Rend
   const pages: RenderedPdfPage[] = [];
   const docRef = (globalThis as unknown as { document?: { createElement: (tag: string) => unknown } }).document;
   if (!docRef) {
-    throw new Error('Trình duyệt không hỗ trợ canvas để tách trang PDF.');
+    throw new Error('Trình duyệt hiện tại chưa hỗ trợ tách trang từ tệp .pdf.');
   }
 
   for (let p = 1; p <= pageCount; p++) {

@@ -256,7 +256,8 @@ export function FixedFunctionBar({
                 onPress={onPutRest}
               />
               <BarChip
-                label="Tie"
+                label="Nối"
+                accessibilityLabel="Nối ngân sang nốt kế"
                 active={Boolean(selected?.tieToNext)}
                 disabled={!selected || selected.pitch === null}
                 onPress={onToggleTie}

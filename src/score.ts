@@ -176,6 +176,8 @@ function validScoreV2(value: unknown): value is Score {
     score.version === 2 &&
     typeof score.id === 'string' &&
     typeof score.title === 'string' &&
+    (score.composer === undefined || typeof score.composer === 'string') &&
+    (score.tempo === undefined || typeof score.tempo === 'string') &&
     typeof score.meter === 'string' &&
     METERS.includes(score.meter as Meter) &&
     validKeySignature(score.key) &&

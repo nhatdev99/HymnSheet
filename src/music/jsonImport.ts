@@ -120,29 +120,28 @@ function quantizeFitTicks(remaining: number): { duration: BaseDuration; dotted?:
  * 2. Wrapped `{ "score": { ... } }` or array `[ { ... } ]`
  * 3. Human-friendly authoring JSON (`pitch: "G4" | "F#4" | "rest"`, `duration: "quarter" | "half"`, no `id`/`version` required)
  */
-export function parseJsonToScore(jsonText: string, fallbackTitle = 'Bản nhạc nhập JSON'): ScanResult {
+export function parseJsonToScore(jsonText: string, fallbackTitle = 'Bản nhạc nhập từ tệp .json'): ScanResult {
   const warnings: string[] = [];
   const trimmed = jsonText.trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
   if (!trimmed) {
-    throw new Error('Nội dung JSON đang trống.');
+    throw new Error('Nội dung tệp .json đang trống.');
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : '';
-    throw new Error(`JSON không đúng cú pháp${detail ? `: ${detail}` : '.'}`);
+  } catch {
+    throw new Error('Nội dung tệp .json chưa đúng định dạng. Vui lòng kiểm tra lại.');
   }
 
   // Unwrap array or { score } wrapper
   let candidate: unknown = parsed;
   if (Array.isArray(parsed)) {
     if (parsed.length === 0) {
-      throw new Error('Mảng JSON không chứa bản nhạc nào.');
+      throw new Error('Tệp .json không chứa bản nhạc nào.');
     }
     if (parsed.length > 1) {
-      warnings.push(`File JSON có ${parsed.length} bản nhạc, đã chọn nhập bản đầu tiên.`);
+      warnings.push(`Tệp .json có ${parsed.length} bản nhạc, đã chọn nhập bản đầu tiên.`);
     }
     candidate = parsed[0];
   } else if (
@@ -161,7 +160,7 @@ export function parseJsonToScore(jsonText: string, fallbackTitle = 'Bản nhạc
   }
 
   if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
-    throw new Error('JSON phải là một đối tượng bản nhạc hợp lệ ({ title, meter, key, measures }).');
+    throw new Error('Tệp .json chưa đúng cấu trúc bản nhạc hợp lệ.');
   }
 
   // Fast path: already valid native v2 or legacy v1 score
@@ -180,7 +179,7 @@ export function parseJsonToScore(jsonText: string, fallbackTitle = 'Bản nhạc
   // Friendly JSON path (string pitches like "G4"/"F#4"/"rest", string durations like "quarter", optional id/version)
   const raw = candidate as Record<string, unknown>;
   if (!Array.isArray(raw.measures) || raw.measures.length === 0) {
-    throw new Error('Thiếu mảng "measures" (phải có ít nhất 1 ô nhịp).');
+    throw new Error('Tệp .json cần có ít nhất 1 ô nhịp.');
   }
 
   const title =
@@ -298,10 +297,21 @@ export function parseJsonToScore(jsonText: string, fallbackTitle = 'Bản nhạc
     warnings.push('Một vài nốt vượt quãng khóa Sol đã được dịch quãng tám về vùng hiển thị.');
   }
 
+  const composer =
+    typeof raw.composer === 'string' && raw.composer.trim()
+      ? raw.composer.trim().slice(0, 80)
+      : undefined;
+  const tempo =
+    typeof raw.tempo === 'string' && raw.tempo.trim()
+      ? raw.tempo.trim().slice(0, 40)
+      : undefined;
+
   const score: Score = {
     version: 2,
     id: freshId(),
     title,
+    ...(composer ? { composer } : {}),
+    ...(tempo ? { tempo } : {}),
     meter,
     key: { fifths, mode },
     pickup,
@@ -317,6 +327,8 @@ export function parseJsonToScore(jsonText: string, fallbackTitle = 'Bản nhạc
 export const SAMPLE_SCORE_JSON = JSON.stringify(
   {
     title: 'Khúc Ca Tạ Ơn',
+    composer: 'Khuyết danh',
+    tempo: '♩ = 84 · Khoan thai',
     meter: '4/4',
     key: { fifths: 1, mode: 'major' },
     pickup: false,

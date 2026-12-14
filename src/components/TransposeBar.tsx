@@ -128,7 +128,7 @@ export function TransposeBar({ score, onChange }: Props) {
         <Pressable style={styles.backdrop} onPress={() => setPickerOpen(false)}>
           <Pressable style={styles.modalCard} onPress={e => e.stopPropagation()}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Chọn giọng (Key Signature)</Text>
+              <Text style={styles.modalTitle}>Chọn giọng</Text>
               <Button label="Đóng" tone="ghost" compact onPress={() => setPickerOpen(false)} />
             </View>
 
@@ -147,7 +147,7 @@ export function TransposeBar({ score, onChange }: Props) {
             </Pressable>
 
             <ScrollView style={styles.keyScroll} contentContainerStyle={styles.keyScrollContent}>
-              <Text style={styles.groupHeading}>Giọng Trưởng (Major)</Text>
+              <Text style={styles.groupHeading}>Giọng Trưởng</Text>
               <View style={styles.keyGrid}>
                 {MAJOR_KEY_OPTIONS.map(opt => {
                   const selected = opt.fifths === score.key.fifths && opt.mode === score.key.mode;
@@ -163,7 +163,7 @@ export function TransposeBar({ score, onChange }: Props) {
                 })}
               </View>
 
-              <Text style={styles.groupHeading}>Giọng Thứ (Minor)</Text>
+              <Text style={styles.groupHeading}>Giọng Thứ</Text>
               <View style={styles.keyGrid}>
                 {MINOR_KEY_OPTIONS.map(opt => {
                   const selected = opt.fifths === score.key.fifths && opt.mode === score.key.mode;

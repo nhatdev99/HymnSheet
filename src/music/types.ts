@@ -48,6 +48,8 @@ export type Score = {
   version: 2;
   id: string;
   title: string;
+  composer?: string;
+  tempo?: string;
   meter: Meter;
   key: KeySignature;
   pickup?: boolean;

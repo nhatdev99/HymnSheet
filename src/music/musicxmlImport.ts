@@ -139,29 +139,30 @@ function fitTicksIntoEntries(entries: Entry[], capacity: number): { entries: Ent
  * Parses an uncompressed MusicXML (.xml / .musicxml) document offline into a HymnSheet Score v2.
  * Extracts melody (voice 1 / staff 1), key, meter, dotted notes, ties, up to 4 lyric verses, and chord symbols.
  */
-export function parseMusicXmlToScore(xmlText: string, fallbackTitle = 'Bản nhạc nhập MusicXML'): ScanResult {
+export function parseMusicXmlToScore(xmlText: string, fallbackTitle = 'Bản nhạc nhập từ tệp .xml'): ScanResult {
   const warnings: string[] = [];
   const trimmedXml = xmlText.trim();
   if (!trimmedXml.includes('<score-partwise') && !trimmedXml.includes('<measure')) {
-    throw new Error('File không đúng định dạng MusicXML (score-partwise).');
+    throw new Error('Tệp .xml không đúng định dạng bản nhạc.');
   }
 
   const title =
     getTagText(trimmedXml, 'movement-title') ||
     getTagText(trimmedXml, 'work-title') ||
     fallbackTitle;
+  const composer = getTagText(trimmedXml, 'creator') || undefined;
 
   const parts = matchAllBlocks(trimmedXml, 'part');
   if (parts.length === 0) {
-    throw new Error('Không tìm thấy phần nhạc (<part>) trong file MusicXML.');
+    throw new Error('Không tìm thấy phần nhạc nào trong tệp .xml.');
   }
   if (parts.length > 1) {
-    warnings.push(`File gốc có ${parts.length} bè/nhạc cụ, đã trích xuất bè giai điệu đầu tiên.`);
+    warnings.push(`Tệp gốc có ${parts.length} bè/nhạc cụ, đã trích xuất bè giai điệu đầu tiên.`);
   }
 
   const rawMeasures = matchAllBlocks(parts[0], 'measure');
   if (rawMeasures.length === 0) {
-    throw new Error('Không tìm thấy ô nhịp (<measure>) nào trong file MusicXML.');
+    throw new Error('Không tìm thấy ô nhịp nào trong tệp .xml.');
   }
 
   let divisions = 1;
@@ -228,7 +229,7 @@ export function parseMusicXmlToScore(xmlText: string, fallbackTitle = 'Bản nh�
       if (/<chord\s*\/>/i.test(block)) {
         if (!multiVoiceWarned) {
           multiVoiceWarned = true;
-          warnings.push('Phát hiện hợp âm/nhiều bè trong cùng khuông, đã giữ nốt giai điệu chính.');
+          warnings.push('Phát hiện nhiều nốt chồng bè trong cùng khuông, đã giữ nốt giai điệu chính.');
         }
         continue;
       }
@@ -236,7 +237,7 @@ export function parseMusicXmlToScore(xmlText: string, fallbackTitle = 'Bản nh�
       if (staffNum && staffNum !== '1') {
         if (!multiVoiceWarned) {
           multiVoiceWarned = true;
-          warnings.push('Bản nhạc có nhiều khuông (VD Piano 2 tay), đã trích xuất khuông khóa Sol.');
+          warnings.push('Bản nhạc có nhiều khuông (như đàn hai tay), đã trích xuất khuông khóa Sol.');
         }
         continue;
       }
@@ -244,7 +245,7 @@ export function parseMusicXmlToScore(xmlText: string, fallbackTitle = 'Bản nh�
       if (voiceNum && voiceNum !== '1') {
         if (!multiVoiceWarned) {
           multiVoiceWarned = true;
-          warnings.push('Phát hiện nhiều giọng trong một khuông, đã giữ giọng giai điệu chính (voice 1).');
+          warnings.push('Phát hiện nhiều bè trong cùng một khuông, đã giữ bè giai điệu chính.');
         }
         continue;
       }
@@ -337,6 +338,7 @@ export function parseMusicXmlToScore(xmlText: string, fallbackTitle = 'Bản nh�
     version: 2,
     id: Date.now().toString(36) + Math.random().toString(36).slice(2),
     title,
+    ...(composer ? { composer } : {}),
     meter,
     key,
     pickup: detectedPickup,

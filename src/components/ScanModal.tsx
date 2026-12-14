@@ -1,6 +1,6 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -13,6 +13,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { isNativeOmrAvailable } from '../../modules/hymnsheet-omr';
 import { parseJsonToScore, SAMPLE_SCORE_JSON } from '../music/jsonImport';
 import { parseMusicXmlToScore } from '../music/musicxmlImport';
 import {
@@ -23,10 +24,13 @@ import {
   Score,
 } from '../score';
 import {
-  OmrSettings,
-  resolveWorkerUrl,
-  scanSheetImage,
-} from '../services/omrClient';
+  downloadOfflinePack,
+  getOfflinePackStatus,
+  OfflineDownloadProgress,
+  OfflinePackStatus,
+  scanImageOnDevice,
+} from '../services/offlineOmrModels';
+import { scanSheetImage } from '../services/omrClient';
 import {
   RenderedPdfPage,
   renderPdfToImages,
@@ -38,15 +42,14 @@ import { ScoreSheet } from './ScoreSheet';
 
 type Props = {
   visible: boolean;
-  settings: OmrSettings;
   canAppendToActive: boolean;
   onCreateNew: (score: Score) => void;
   onAppendMeasures?: (score: Score) => void;
-  onOpenSettings: () => void;
   onClose: () => void;
 };
 
 type Stage = 'pick' | 'paste-json' | 'pdf-pages' | 'scanning' | 'review';
+type ScanMode = 'on-device' | 'online';
 
 async function uriToBase64(uri: string): Promise<{ base64: string; mimeType: string }> {
   if (uri.startsWith('data:')) {
@@ -71,59 +74,147 @@ async function uriToBase64(uri: string): Promise<{ base64: string; mimeType: str
 
 export function ScanModal({
   visible,
-  settings,
   canAppendToActive,
   onCreateNew,
   onAppendMeasures,
-  onOpenSettings,
   onClose,
 }: Props) {
+  const nativeSupported = isNativeOmrAvailable();
+
   const [stage, setStage] = useState<Stage>('pick');
+  const [scanMode, setScanMode] = useState<ScanMode>(nativeSupported ? 'on-device' : 'online');
+  const [packStatus, setPackStatus] = useState<OfflinePackStatus | null>(null);
+  const [downloadingPack, setDownloadingPack] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<OfflineDownloadProgress | null>(null);
+
   const [progressText, setProgressText] = useState('');
   const [error, setError] = useState('');
   const [jsonInput, setJsonInput] = useState('');
   const [pdfPages, setPdfPages] = useState<RenderedPdfPage[]>([]);
+  const [selectedPdfPages, setSelectedPdfPages] = useState<number[]>([]);
   const [pdfTitle, setPdfTitle] = useState('');
   const [result, setResult] = useState<ScanResult | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
 
-  const workerUrl = resolveWorkerUrl(settings);
+  const abortRef = useRef<AbortController | null>(null);
+  const downloadAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!visible) return;
+    if (nativeSupported) {
+      getOfflinePackStatus()
+        .then(status => {
+          setPackStatus(status);
+        })
+        .catch(() => {});
+    }
+  }, [visible, nativeSupported]);
 
   function resetAndClose() {
     abortRef.current?.abort();
     abortRef.current = null;
+    downloadAbortRef.current?.abort();
+    downloadAbortRef.current = null;
+    setDownloadingPack(false);
+    setDownloadProgress(null);
     setStage('pick');
     setProgressText('');
     setError('');
     setJsonInput('');
     setPdfPages([]);
+    setSelectedPdfPages([]);
     setResult(null);
     onClose();
   }
 
-  async function runCloudflareScan(imageBase64: string, mimeType: string, fileName?: string) {
-    if (!workerUrl) {
-      setError(
-        'Chưa có URL Cloudflare Worker. Hãy bấm “Cài đặt Worker” để cấu hình hoặc dùng nút nhập JSON / MusicXML offline.',
-      );
-      return;
+  async function handleDownloadPack() {
+    setError('');
+    setDownloadingPack(true);
+    setDownloadProgress({ percent: 0, label: 'Đang chuẩn bị tải gói nhận diện…' });
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+
+    try {
+      const next = await downloadOfflinePack(setDownloadProgress, controller.signal);
+      setPackStatus(next);
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setError(err instanceof Error ? err.message : 'Không tải được gói nhận diện. Vui lòng thử lại.');
+      }
+    } finally {
+      downloadAbortRef.current = null;
+      setDownloadingPack(false);
+      setDownloadProgress(null);
+    }
+  }
+
+  async function recognizeSingleSource(params: {
+    uri?: string;
+    base64?: string;
+    mimeType: string;
+    fileName?: string;
+    fallbackTitle?: string;
+    signal?: AbortSignal;
+  }): Promise<ScanResult> {
+    if (scanMode === 'on-device' && nativeSupported) {
+      if (!packStatus?.installed) {
+        throw new Error(
+          'Bạn chưa tải gói nhận diện trên máy. Hãy bấm nút tải gói ở trên hoặc chuyển sang chế độ Qua mạng.',
+        );
+      }
+      const sourceUri =
+        params.uri ?? (params.base64 ? `data:${params.mimeType};base64,${params.base64}` : '');
+      if (!sourceUri) {
+        throw new Error('Không tìm thấy dữ liệu ảnh để nhận diện.');
+      }
+      return scanImageOnDevice(sourceUri, params.fallbackTitle);
     }
 
+    let base64 = params.base64;
+    let mimeType = params.mimeType;
+    if (!base64 && params.uri) {
+      const converted = await uriToBase64(params.uri);
+      base64 = converted.base64;
+      mimeType = converted.mimeType;
+    }
+    if (!base64) {
+      throw new Error('Không đọc được dữ liệu ảnh bản nhạc.');
+    }
+
+    return scanSheetImage({
+      imageBase64: base64,
+      mimeType,
+      fileName: params.fileName,
+      signal: params.signal,
+    });
+  }
+
+  async function runSingleScan(params: {
+    uri?: string;
+    base64?: string;
+    mimeType: string;
+    fileName?: string;
+    fallbackTitle?: string;
+  }) {
     setError('');
     setStage('scanning');
-    setProgressText('Đang gửi ảnh lên Cloudflare Workers AI và phân tích nốt nhạc, hợp âm & lời…');
+    setProgressText(
+      scanMode === 'on-device' && nativeSupported
+        ? 'Đang đọc khuông nhạc, hợp âm và lời bài hát ngay trên máy…'
+        : 'Đang phân tích nốt nhạc, hợp âm và lời bài hát…',
+    );
     const controller = new AbortController();
     abortRef.current = controller;
 
     try {
-      const scanRes = await scanSheetImage({
-        workerUrl,
-        apiToken: settings.apiToken,
-        imageBase64,
-        mimeType,
-        fileName,
+      const scanRes = await recognizeSingleSource({
+        ...params,
         signal: controller.signal,
       });
+      if (controller.signal.aborted) {
+        setStage('pick');
+        setProgressText('');
+        return;
+      }
       setResult(scanRes);
       setStage('review');
     } catch (err) {
@@ -134,6 +225,84 @@ export function ScanModal({
       }
       setError(err instanceof Error ? err.message : 'Quét ảnh thất bại.');
       setStage('pick');
+    } finally {
+      abortRef.current = null;
+    }
+  }
+
+  async function runSelectedPdfPagesScan() {
+    const pagesToScan = pdfPages.filter(pg => selectedPdfPages.includes(pg.pageNumber));
+    if (pagesToScan.length === 0) {
+      setError('Hãy chọn ít nhất 1 trang để nhận diện.');
+      return;
+    }
+
+    setError('');
+    setStage('scanning');
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      const pageResults: ScanResult[] = [];
+
+      for (let i = 0; i < pagesToScan.length; i++) {
+        if (controller.signal.aborted) {
+          setStage('pdf-pages');
+          setProgressText('');
+          return;
+        }
+        const page = pagesToScan[i];
+        setProgressText(
+          `Đang nhận diện trang ${page.pageNumber} (${i + 1}/${pagesToScan.length})…`,
+        );
+
+        const pageResult = await recognizeSingleSource({
+          uri: page.previewUri,
+          base64: page.base64,
+          mimeType: page.mimeType,
+          fileName: `${pdfTitle || 'ban-nhac'}-trang-${page.pageNumber}.jpg`,
+          fallbackTitle: pdfTitle || 'Bản nhạc từ tệp .pdf',
+          signal: controller.signal,
+        });
+        pageResults.push(pageResult);
+      }
+
+      if (controller.signal.aborted || pageResults.length === 0) {
+        setStage('pdf-pages');
+        setProgressText('');
+        return;
+      }
+
+      const first = pageResults[0].score;
+      const mergedWarnings: string[] = [];
+      pageResults.forEach((pr, idx) => {
+        const pageNum = pagesToScan[idx].pageNumber;
+        for (const w of pr.warnings) {
+          mergedWarnings.push(pagesToScan.length > 1 ? `Trang ${pageNum}: ${w}` : w);
+        }
+      });
+
+      const mergedScore: Score = {
+        ...first,
+        title:
+          first.title && first.title !== 'Bản nhạc nhận diện trên máy'
+            ? first.title
+            : pdfTitle || first.title,
+        verseCount: Math.max(...pageResults.map(pr => pr.score.verseCount)),
+        measures: pageResults.flatMap(pr => pr.score.measures),
+        updatedAt: Date.now(),
+      };
+
+      setResult({ score: mergedScore, warnings: mergedWarnings });
+      setStage('review');
+    } catch (err) {
+      if (controller.signal.aborted) {
+        setStage('pdf-pages');
+        setProgressText('');
+        return;
+      }
+      setError(err instanceof Error ? err.message : 'Không thể nhận diện các trang đã chọn.');
+      setStage('pdf-pages');
     } finally {
       abortRef.current = null;
     }
@@ -153,24 +322,23 @@ export function ScanModal({
         ? await ImagePicker.launchCameraAsync({
             mediaTypes: ImagePicker.MediaTypeOptions.Images,
             quality: 0.85,
-            base64: true,
+            base64: scanMode === 'online',
           })
         : await ImagePicker.launchImageLibraryAsync({
             mediaTypes: ImagePicker.MediaTypeOptions.Images,
             quality: 0.85,
-            base64: true,
+            base64: scanMode === 'online',
           });
 
       if (picked.canceled || !picked.assets[0]) return;
       const asset = picked.assets[0];
-      let base64 = asset.base64;
-      let mimeType = asset.mimeType || 'image/jpeg';
-      if (!base64) {
-        const converted = await uriToBase64(asset.uri);
-        base64 = converted.base64;
-        mimeType = converted.mimeType;
-      }
-      await runCloudflareScan(base64, mimeType, asset.fileName ?? undefined);
+      await runSingleScan({
+        uri: asset.uri,
+        base64: asset.base64 ?? undefined,
+        mimeType: asset.mimeType || 'image/jpeg',
+        fileName: asset.fileName ?? undefined,
+        fallbackTitle: asset.fileName?.replace(/\.[^.]+$/, '') || undefined,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không chọn được ảnh bản nhạc.');
     }
@@ -186,18 +354,19 @@ export function ScanModal({
       if (picked.canceled || !picked.assets[0]) return;
       const asset = picked.assets[0];
       setStage('scanning');
-      setProgressText('Đang tách các trang PDF thành ảnh ngay trên trình duyệt…');
-      const pages = await renderPdfToImages(asset.uri);
+      setProgressText('Đang tách từng trang từ tệp .pdf…');
+      const pages = await renderPdfToImages(asset.uri, 12);
       if (pages.length === 0) {
-        setError('File PDF không có trang nào.');
+        setError('Tệp .pdf không có trang nào.');
         setStage('pick');
         return;
       }
       setPdfTitle(asset.name.replace(/\.pdf$/i, ''));
       setPdfPages(pages);
+      setSelectedPdfPages([pages[0].pageNumber]);
       setStage('pdf-pages');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Không tách được trang từ file PDF.');
+      setError(err instanceof Error ? err.message : 'Không tách được trang từ tệp .pdf.');
       setStage('pick');
     }
   }
@@ -212,14 +381,14 @@ export function ScanModal({
       if (picked.canceled || !picked.assets[0]) return;
       const asset = picked.assets[0];
       setStage('scanning');
-      setProgressText('Đang đọc file MusicXML offline…');
+      setProgressText('Đang mở tệp .xml…');
       const res = await fetch(asset.uri);
       const xmlText = await res.text();
       const parsed = parseMusicXmlToScore(xmlText, asset.name.replace(/\.(musicxml|xml)$/i, ''));
       setResult(parsed);
       setStage('review');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Không đọc được file MusicXML.');
+      setError(err instanceof Error ? err.message : 'Không đọc được tệp .xml.');
       setStage('pick');
     }
   }
@@ -234,14 +403,14 @@ export function ScanModal({
       if (picked.canceled || !picked.assets[0]) return;
       const asset = picked.assets[0];
       setStage('scanning');
-      setProgressText('Đang đọc file JSON offline…');
+      setProgressText('Đang mở tệp .json…');
       const res = await fetch(asset.uri);
       const rawText = await res.text();
       const parsed = parseJsonToScore(rawText, asset.name.replace(/\.json$/i, ''));
       setResult(parsed);
       setStage('review');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Không đọc được file JSON.');
+      setError(err instanceof Error ? err.message : 'Không đọc được tệp .json.');
       setStage('pick');
     }
   }
@@ -253,14 +422,25 @@ export function ScanModal({
       setResult(parsed);
       setStage('review');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Nội dung JSON không hợp lệ.');
+      setError(err instanceof Error ? err.message : 'Nội dung tệp .json chưa hợp lệ.');
     }
+  }
+
+  function togglePdfPage(pageNumber: number) {
+    setSelectedPdfPages(prev =>
+      prev.includes(pageNumber)
+        ? prev.filter(n => n !== pageNumber)
+        : [...prev, pageNumber].sort((a, b) => a - b),
+    );
   }
 
   function updateDraft(patch: Partial<Score>) {
     if (!result) return;
     setResult({ ...result, score: { ...result.score, ...patch } });
   }
+
+  const onDeviceNeedsDownload =
+    nativeSupported && scanMode === 'on-device' && packStatus !== null && !packStatus.installed;
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={resetAndClose}>
@@ -269,12 +449,12 @@ export function ScanModal({
           <View style={styles.header}>
             <Text style={styles.title}>
               {stage === 'review'
-                ? 'Duyệt kết quả nhập'
+                ? 'Xem trước bản nhạc'
                 : stage === 'paste-json'
-                  ? 'Nhập bản nhạc từ JSON'
+                  ? 'Nhập từ nội dung .json'
                   : stage === 'pdf-pages'
-                    ? 'Chọn trang PDF để quét'
-                    : 'Quét & Nhập tài liệu nhạc'}
+                    ? 'Chọn trang .pdf để nhận diện'
+                    : 'Quét & Nhập bản nhạc'}
             </Text>
             <Button label="Đóng" tone="ghost" compact onPress={resetAndClose} />
           </View>
@@ -282,54 +462,114 @@ export function ScanModal({
           {stage === 'pick' && (
             <ScrollView contentContainerStyle={styles.body}>
               <Text style={styles.hint}>
-                Quét ảnh bản nhạc bằng Cloudflare Workers AI, hoặc nhập trực tiếp từ file JSON /
-                MusicXML offline rồi xem trước trước khi lưu.
+                Chụp ảnh bản nhạc, chọn tệp .pdf nhiều trang hoặc nhập trực tiếp tệp .json / .xml,
+                rồi xem trước trước khi lưu vào thư viện.
               </Text>
 
-              <View style={styles.workerRow}>
-                <View style={styles.workerInfo}>
-                  <Text style={styles.label}>Máy chủ quét (Cloudflare Workers AI)</Text>
-                  <Text numberOfLines={1} style={styles.meta}>
-                    {workerUrl || 'Chưa cấu hình URL Worker (vẫn dùng được nhập JSON / MusicXML offline)'}
-                  </Text>
+              {nativeSupported && (
+                <View style={styles.modeCard}>
+                  <Text style={styles.label}>Chế độ nhận diện ảnh & tệp .pdf</Text>
+                  <View style={styles.modeRow}>
+                    <Button
+                      label="Trên máy (không cần mạng)"
+                      compact
+                      selected={scanMode === 'on-device'}
+                      onPress={() => {
+                        setError('');
+                        setScanMode('on-device');
+                      }}
+                    />
+                    <Button
+                      label="Qua mạng"
+                      compact
+                      selected={scanMode === 'online'}
+                      onPress={() => {
+                        setError('');
+                        setScanMode('online');
+                      }}
+                    />
+                  </View>
+
+                  {onDeviceNeedsDownload && (
+                    <View style={styles.downloadBanner}>
+                      <Text style={styles.downloadHint}>
+                        Cần tải 1 lần gói nhận diện (~{packStatus.estimatedDownloadMb} MB) để quét
+                        bản nhạc ngay trên máy mà không cần mạng.
+                      </Text>
+                      {downloadingPack && downloadProgress ? (
+                        <View style={styles.progressWrap}>
+                          <View style={styles.progressTrack}>
+                            <View
+                              style={[
+                                styles.progressFill,
+                                { width: `${Math.max(4, downloadProgress.percent)}%` },
+                              ]}
+                            />
+                          </View>
+                          <View style={styles.progressFooter}>
+                            <Text style={styles.progressLabel}>
+                              {downloadProgress.label} ({downloadProgress.percent}%)
+                            </Text>
+                            <Button
+                              label="Hủy"
+                              danger
+                              compact
+                              onPress={() => {
+                                downloadAbortRef.current?.abort();
+                                setDownloadingPack(false);
+                                setDownloadProgress(null);
+                              }}
+                            />
+                          </View>
+                        </View>
+                      ) : (
+                        <Button
+                          label={`Tải gói nhận diện (~${packStatus.estimatedDownloadMb} MB)`}
+                          tone="primary"
+                          compact
+                          onPress={handleDownloadPack}
+                        />
+                      )}
+                    </View>
+                  )}
                 </View>
-                <Button label="Cài đặt Worker" compact onPress={onOpenSettings} />
-              </View>
+              )}
 
               <View style={styles.actionGrid}>
                 {Platform.OS !== 'web' && (
                   <Button
                     label="Chụp ảnh bản nhạc"
                     tone="primary"
+                    disabled={onDeviceNeedsDownload || downloadingPack}
                     onPress={() => handlePickImage(true)}
                   />
                 )}
                 <Button
-                  label="Chọn ảnh bản nhạc (JPG/PNG)"
+                  label="Chọn ảnh bản nhạc (.jpg / .png)"
                   tone="primary"
+                  disabled={onDeviceNeedsDownload || downloadingPack}
                   onPress={() => handlePickImage(false)}
                 />
                 {SUPPORTS_PDF_RENDER && (
-                  <Button label="Chọn file PDF (tách từng trang)" onPress={handlePickPdf} />
+                  <Button
+                    label="Chọn tệp .pdf (tách từng trang)"
+                    disabled={onDeviceNeedsDownload || downloadingPack}
+                    onPress={handlePickPdf}
+                  />
                 )}
+
                 <View style={styles.divider} />
-                <Text style={styles.label}>Nhập dữ liệu trực tiếp (Offline)</Text>
+                <Text style={styles.label}>Nhập từ tệp có sẵn</Text>
                 <Button
-                  label="Dán JSON trực tiếp (kèm JSON mẫu)"
+                  label="Dán nội dung .json (kèm bản mẫu)"
                   tone="gold"
                   onPress={() => {
                     setError('');
                     setStage('paste-json');
                   }}
                 />
-                <Button
-                  label="Nhập file JSON (.json · Offline)"
-                  onPress={handleImportJsonFile}
-                />
-                <Button
-                  label="Nhập file MusicXML (.xml · Offline)"
-                  onPress={handleImportMusicXml}
-                />
+                <Button label="Nhập tệp sao lưu (.json)" onPress={handleImportJsonFile} />
+                <Button label="Nhập tệp nhạc (.xml)" onPress={handleImportMusicXml} />
               </View>
 
               {error ? (
@@ -343,26 +583,20 @@ export function ScanModal({
           {stage === 'paste-json' && (
             <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.body}>
               <Text style={styles.hint}>
-                Dán JSON bản nhạc bên dưới (hỗ trợ cả dạng thân thiện như{' '}
-                <Text style={styles.mono}>pitch: &quot;G4&quot; | &quot;F#4&quot; | &quot;rest&quot;</Text>,{' '}
-                <Text style={styles.mono}>duration: &quot;quarter&quot;</Text> lẫn chuẩn{' '}
-                <Text style={styles.mono}>Score v2</Text>).
+                Dán nội dung bản nhạc định dạng .json vào ô bên dưới, hoặc bấm “Nạp bản mẫu” để xem
+                cách viết nhanh.
               </Text>
 
               <View style={styles.jsonToolbar}>
                 <Button
-                  label="Nạp JSON mẫu"
+                  label="Nạp bản mẫu"
                   compact
                   onPress={() => {
                     setJsonInput(SAMPLE_SCORE_JSON);
                     setError('');
                   }}
                 />
-                <Button
-                  label="Chọn file .json"
-                  compact
-                  onPress={handleImportJsonFile}
-                />
+                <Button label="Chọn tệp .json" compact onPress={handleImportJsonFile} />
                 {jsonInput.length > 0 && (
                   <Button
                     label="Xóa trắng"
@@ -378,10 +612,10 @@ export function ScanModal({
               </View>
 
               <TextInput
-                accessibilityLabel="Nội dung JSON bản nhạc"
+                accessibilityLabel="Nội dung bản nhạc .json"
                 value={jsonInput}
                 onChangeText={setJsonInput}
-                placeholder='{\n  "title": "Khúc Ca Tạ Ơn",\n  "meter": "4/4",\n  "key": { "fifths": 1, "mode": "major" },\n  "measures": [...]\n}'
+                placeholder="Dán nội dung tệp .json vào đây..."
                 placeholderTextColor={p.muted}
                 multiline
                 autoCapitalize="none"
@@ -406,7 +640,7 @@ export function ScanModal({
                   }}
                 />
                 <Button
-                  label="Phân tích & Xem trước"
+                  label="Xem trước bản nhạc"
                   tone="primary"
                   compact
                   onPress={handleParsePastedJson}
@@ -417,29 +651,75 @@ export function ScanModal({
 
           {stage === 'pdf-pages' && (
             <ScrollView contentContainerStyle={styles.body}>
-              <Text style={styles.hint}>
-                Chọn từng trang để quét lên Cloudflare Workers AI (sau khi duyệt trang 1, bạn có thể
-                dùng nút “Nối vào bản hiện tại” cho trang 2, 3…).
-              </Text>
-              <View style={styles.pdfGrid}>
-                {pdfPages.map(page => (
-                  <Pressable
-                    key={page.pageNumber}
-                    style={styles.pdfCard}
-                    onPress={() =>
-                      runCloudflareScan(
-                        page.base64,
-                        page.mimeType,
-                        `${pdfTitle}-trang-${page.pageNumber}.jpg`,
-                      )
-                    }
-                  >
-                    <Image source={{ uri: page.previewUri }} style={styles.pdfThumb} resizeMode="contain" />
-                    <Text style={styles.pdfLabel}>Quét trang {page.pageNumber}</Text>
-                  </Pressable>
-                ))}
+              <View style={styles.pdfToolbar}>
+                <Text style={styles.hint}>
+                  Chọn 1 hoặc nhiều trang để nhận diện nối tiếp thành một bản nhạc hoàn chỉnh.
+                </Text>
+                <View style={styles.modeRow}>
+                  <Button
+                    label="Chọn tất cả"
+                    compact
+                    onPress={() => setSelectedPdfPages(pdfPages.map(pg => pg.pageNumber))}
+                  />
+                  <Button label="Bỏ chọn" tone="ghost" compact onPress={() => setSelectedPdfPages([])} />
+                </View>
               </View>
-              <Button label="‹ Quay lại" tone="ghost" compact onPress={() => setStage('pick')} />
+
+              <View style={styles.pdfGrid}>
+                {pdfPages.map(page => {
+                  const isSelected = selectedPdfPages.includes(page.pageNumber);
+                  return (
+                    <Pressable
+                      key={page.pageNumber}
+                      style={[styles.pdfCard, isSelected && styles.pdfCardSelected]}
+                      onPress={() => togglePdfPage(page.pageNumber)}
+                    >
+                      <Image
+                        source={{ uri: page.previewUri }}
+                        style={styles.pdfThumb}
+                        resizeMode="contain"
+                      />
+                      <View style={styles.pdfCheckRow}>
+                        <View style={[styles.checkbox, isSelected && styles.checkboxChecked]}>
+                          {isSelected && <Text style={styles.checkboxTick}>✓</Text>}
+                        </View>
+                        <Text style={[styles.pdfLabel, isSelected && styles.pdfLabelSelected]}>
+                          Trang {page.pageNumber}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              {error ? (
+                <View style={styles.errorBox}>
+                  <Text style={styles.errorText}>{error}</Text>
+                </View>
+              ) : null}
+
+              <View style={styles.reviewActions}>
+                <Button
+                  label="‹ Quay lại"
+                  tone="ghost"
+                  compact
+                  onPress={() => {
+                    setError('');
+                    setStage('pick');
+                  }}
+                />
+                <Button
+                  label={
+                    selectedPdfPages.length > 0
+                      ? `Nhận diện ${selectedPdfPages.length} trang đã chọn`
+                      : 'Chọn trang để nhận diện'
+                  }
+                  tone="primary"
+                  compact
+                  disabled={selectedPdfPages.length === 0}
+                  onPress={runSelectedPdfPagesScan}
+                />
+              </View>
             </ScrollView>
           )}
 
@@ -475,7 +755,8 @@ export function ScanModal({
                 <View style={styles.reviewInfoCol}>
                   <Text style={styles.label}>Giọng · Số ô</Text>
                   <Text style={styles.summaryPill}>
-                    {keyLabel(result.score.key)} · {result.score.measures.length} ô · {result.score.verseCount} lời
+                    {keyLabel(result.score.key)} · {result.score.measures.length} ô ·{' '}
+                    {result.score.verseCount} lời
                   </Text>
                 </View>
               </View>
@@ -495,7 +776,9 @@ export function ScanModal({
 
               {result.warnings.length > 0 && (
                 <View style={styles.warningBox}>
-                  <Text style={styles.warningHeading}>Lưu ý cần kiểm tra ({result.warnings.length})</Text>
+                  <Text style={styles.warningHeading}>
+                    Lưu ý cần kiểm tra ({result.warnings.length})
+                  </Text>
                   {result.warnings.map((w, idx) => (
                     <Text key={idx} style={styles.warningText}>
                       • {w}
@@ -515,7 +798,12 @@ export function ScanModal({
               </View>
 
               <View style={styles.reviewActions}>
-                <Button label="Nhập nguồn khác" tone="ghost" compact onPress={() => setStage('pick')} />
+                <Button
+                  label="Chọn nguồn khác"
+                  tone="ghost"
+                  compact
+                  onPress={() => setStage('pick')}
+                />
                 <View style={styles.reviewCtaGroup}>
                   {canAppendToActive && onAppendMeasures && (
                     <Button
@@ -586,19 +874,9 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 20,
   },
-  mono: {
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-    color: p.ink,
-    fontSize: 12,
-  },
   label: {
     color: p.muted,
     fontFamily: fonts.strong,
-    fontSize: 12,
-  },
-  meta: {
-    color: p.ink,
-    fontFamily: fonts.body,
     fontSize: 12,
   },
   divider: {
@@ -606,20 +884,60 @@ const styles = StyleSheet.create({
     backgroundColor: p.border,
     marginVertical: 4,
   },
-  workerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
+  modeCard: {
     backgroundColor: p.input,
     borderRadius: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: p.border,
+    gap: 8,
+  },
+  modeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  downloadBanner: {
+    backgroundColor: p.paper,
+    borderRadius: 10,
     padding: 10,
     borderWidth: 1,
     borderColor: p.border,
+    gap: 8,
   },
-  workerInfo: {
+  downloadHint: {
+    color: p.ink,
+    fontFamily: fonts.body,
+    fontSize: 12,
+    lineHeight: 18,
+  },
+  progressWrap: {
+    gap: 6,
+  },
+  progressTrack: {
+    height: 8,
+    backgroundColor: p.input,
+    borderRadius: 99,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: p.border,
+  },
+  progressFill: {
+    height: '100%',
+    backgroundColor: p.accent,
+    borderRadius: 99,
+  },
+  progressFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  progressLabel: {
     flex: 1,
-    gap: 2,
+    color: p.ink,
+    fontFamily: fonts.body,
+    fontSize: 12,
   },
   actionGrid: {
     gap: 8,
@@ -666,31 +984,65 @@ const styles = StyleSheet.create({
     fontSize: 14,
     textAlign: 'center',
   },
+  pdfToolbar: {
+    gap: 8,
+  },
   pdfGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 10,
   },
   pdfCard: {
-    width: 150,
+    width: 148,
     backgroundColor: p.input,
     borderRadius: 12,
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderColor: p.border,
     padding: 8,
     alignItems: 'center',
     gap: 6,
   },
+  pdfCardSelected: {
+    borderColor: p.accent,
+    backgroundColor: p.accentSoft,
+  },
   pdfThumb: {
-    width: 132,
-    height: 170,
+    width: 130,
+    height: 166,
     backgroundColor: '#ffffff',
     borderRadius: 6,
   },
+  pdfCheckRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  checkbox: {
+    width: 18,
+    height: 18,
+    borderRadius: 4,
+    borderWidth: 1.5,
+    borderColor: p.muted,
+    backgroundColor: p.paper,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  checkboxChecked: {
+    borderColor: p.accent,
+    backgroundColor: p.accent,
+  },
+  checkboxTick: {
+    color: '#ffffff',
+    fontSize: 11,
+    fontWeight: '700',
+  },
   pdfLabel: {
-    color: p.accent,
+    color: p.ink,
     fontFamily: fonts.strong,
     fontSize: 12,
+  },
+  pdfLabelSelected: {
+    color: p.accent,
   },
   reviewMetaRow: {
     flexDirection: 'row',

@@ -1,3 +1,5 @@
+import { isNativeOmrAvailable, renderNativePdfPages } from '../../modules/hymnsheet-omr';
+
 export type RenderedPdfPage = {
   pageNumber: number;
   base64: string;
@@ -5,14 +7,11 @@ export type RenderedPdfPage = {
   previewUri: string;
 };
 
-export const SUPPORTS_PDF_RENDER = false;
+export const SUPPORTS_PDF_RENDER = isNativeOmrAvailable();
 
 /**
- * Native fallback: PDF page splitting is available on Web.
- * On iOS/Android, users can take photos/select page images or import MusicXML (.xml) offline.
+ * Native iOS (PDFKit) & Android (PdfRenderer) offline PDF-to-JPEG page splitter.
  */
-export async function renderPdfToImages(_uri: string): Promise<RenderedPdfPage[]> {
-  throw new Error(
-    'Tách trang PDF trực tiếp chỉ hỗ trợ trên bản Web. Trên điện thoại, hãy chụp/chọn ảnh từng trang nhạc hoặc nhập file MusicXML (.xml).',
-  );
+export async function renderPdfToImages(uri: string, maxPages = 12): Promise<RenderedPdfPage[]> {
+  return renderNativePdfPages(uri, maxPages);
 }

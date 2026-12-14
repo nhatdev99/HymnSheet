@@ -19,6 +19,7 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Button } from './components/Button';
 import { ChordPanel } from './components/ChordPanel';
+import { ExportModal } from './components/ExportModal';
 import { FixedFunctionBar, InspectorTab } from './components/FixedFunctionBar';
 import { LyricsPanel } from './components/LyricsPanel';
 import { NoteInspector } from './components/NoteInspector';
@@ -41,7 +42,6 @@ import {
   readScores,
   Score,
 } from './score';
-import { loadOmrSettings, OmrSettings } from './services/omrClient';
 import { styles } from './styles';
 import { palette } from './theme';
 
@@ -78,15 +78,11 @@ function Workspace() {
   const loadedScores = useRef<Score[] | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
 
-  const [omrSettings, setOmrSettings] = useState<OmrSettings>({ workerUrl: '', apiToken: '' });
   const [scanOpen, setScanOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [exportTarget, setExportTarget] = useState<Score | null>(null);
 
   const score = scores?.find(item => item.id === activeId);
-
-  useEffect(() => {
-    loadOmrSettings().then(setOmrSettings);
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -221,8 +217,16 @@ function Workspace() {
           </View>
 
           <View style={styles.headerActions}>
+            {score && (
+              <Button
+                label="Xuất"
+                tone="primary"
+                compact
+                onPress={() => setExportTarget(score)}
+              />
+            )}
             <Button
-              label={compactHeader ? 'Quét' : 'Quét tài liệu'}
+              label={compactHeader ? 'Quét' : 'Quét bản nhạc'}
               compact
               onPress={() => setScanOpen(true)}
             />
@@ -273,6 +277,7 @@ function Workspace() {
               onAdd={addScore}
               onScan={() => setScanOpen(true)}
               onOpen={setActiveId}
+              onExport={setExportTarget}
               onDuplicate={cloneScore}
               onDelete={deleteScore}
             />
@@ -282,22 +287,18 @@ function Workspace() {
 
       <ScanModal
         visible={scanOpen}
-        settings={omrSettings}
         canAppendToActive={Boolean(score)}
         onCreateNew={importNewScore}
         onAppendMeasures={appendScannedMeasures}
-        onOpenSettings={() => {
-          setScanOpen(false);
-          setSettingsOpen(true);
-        }}
         onClose={() => setScanOpen(false)}
       />
 
-      <SettingsModal
-        visible={settingsOpen}
-        settings={omrSettings}
-        onSaved={setOmrSettings}
-        onClose={() => setSettingsOpen(false)}
+      <SettingsModal visible={settingsOpen} onClose={() => setSettingsOpen(false)} />
+
+      <ExportModal
+        visible={Boolean(exportTarget)}
+        score={exportTarget}
+        onClose={() => setExportTarget(null)}
       />
     </View>
   );
@@ -308,6 +309,7 @@ function Library({
   onAdd,
   onScan,
   onOpen,
+  onExport,
   onDuplicate,
   onDelete,
 }: {
@@ -315,6 +317,7 @@ function Library({
   onAdd: () => void;
   onScan: () => void;
   onOpen: (id: string) => void;
+  onExport: (score: Score) => void;
   onDuplicate: (score: Score) => void;
   onDelete: (id: string) => void;
 }) {
@@ -346,12 +349,12 @@ function Library({
             Soạn bản nhạc
           </Text>
           <Text style={styles.heroDescription}>
-            Tạo sheet nhạc thủ công, viết nhiều lời dưới khuông, gợi ý hợp âm phía trên, đổi tone
-            lên xuống và quét tài liệu qua Cloudflare Workers AI.
+            Soạn bản nhạc thủ công, viết nhiều lời dưới khuông, gợi ý hợp âm phía trên, đổi giọng
+            lên xuống, quét ảnh hay tệp .pdf và xuất bản in khổ A4.
           </Text>
           <View style={styles.heroActions}>
             <Button label="+ Tạo bản nhạc" onPress={onAdd} tone="gold" />
-            <Button label="Quét / Nhập tài liệu" onPress={onScan} />
+            <Button label="Quét / Nhập bản nhạc" onPress={onScan} />
           </View>
         </View>
       </View>
@@ -366,7 +369,7 @@ function Library({
         {scores.length === 0 ? (
           <View style={styles.empty}>
             <Text style={styles.meta}>
-              Bản nhạc bạn tạo thủ công hoặc quét từ tài liệu sẽ xuất hiện ở đây.
+              Bản nhạc bạn tạo thủ công hoặc quét từ ảnh, tệp .pdf sẽ xuất hiện ở đây.
             </Text>
           </View>
         ) : (
@@ -393,6 +396,7 @@ function Library({
                   </View>
                 </Pressable>
                 <View style={styles.libraryItemActions}>
+                  <Button label="Xuất" tone="ghost" compact onPress={() => onExport(item)} />
                   <Button label="Nhân bản" tone="ghost" compact onPress={() => onDuplicate(item)} />
                   <Button label="Xóa" tone="ghost" danger compact onPress={() => onDelete(item.id)} />
                 </View>
@@ -713,6 +717,44 @@ function Editor({
                 onChangeText={title => onChange({ ...score, title, updatedAt: Date.now() })}
                 style={[styles.titleInput, wide && styles.titleInputWide]}
               />
+              <View style={styles.metaFieldsRow}>
+                <View style={styles.metaField}>
+                  <Text style={styles.label}>Tác giả (tùy chọn)</Text>
+                  <TextInput
+                    accessibilityLabel="Tác giả"
+                    maxLength={80}
+                    placeholder="VD: Lm. Kim Long"
+                    placeholderTextColor={palette.muted}
+                    value={score.composer ?? ''}
+                    onChangeText={composer =>
+                      onChange({
+                        ...score,
+                        composer: composer || undefined,
+                        updatedAt: Date.now(),
+                      })
+                    }
+                    style={styles.metaInput}
+                  />
+                </View>
+                <View style={styles.metaField}>
+                  <Text style={styles.label}>Nhịp độ (tùy chọn)</Text>
+                  <TextInput
+                    accessibilityLabel="Nhịp độ"
+                    maxLength={40}
+                    placeholder="VD: ♩ = 84 · Khoan thai"
+                    placeholderTextColor={palette.muted}
+                    value={score.tempo ?? ''}
+                    onChangeText={tempo =>
+                      onChange({
+                        ...score,
+                        tempo: tempo || undefined,
+                        updatedAt: Date.now(),
+                      })
+                    }
+                    style={styles.metaInput}
+                  />
+                </View>
+              </View>
             </View>
             <View style={styles.settings}>
               <Text style={styles.label}>Nhịp</Text>

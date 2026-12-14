@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["HymnSheetOmrModule"]
+  },
+  "android": {
+    "modules": ["com.hymnsheet.omr.HymnSheetOmrModule"]
+  }
+}
