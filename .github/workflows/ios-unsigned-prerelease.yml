@@ -70,6 +70,9 @@ jobs:
           EXPO_PUBLIC_OMR_WORKER_URL: ${{ inputs.worker_url || 'https://hymnsheet-omr-worker.thanhnhattnn.workers.dev' }}
         run: npx expo prebuild --platform ios --clean --non-interactive --no-install
 
+      - name: Fetch official iOS ONNX Runtime xcframework
+        run: bash scripts/fetch-ios-ort.sh
+
       - name: Install CocoaPods dependencies
         working-directory: ios
         run: pod install

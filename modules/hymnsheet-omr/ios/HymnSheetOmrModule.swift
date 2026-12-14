@@ -5,7 +5,6 @@ import Foundation
 import PDFKit
 import UIKit
 import Vision
-import onnxruntime_objc
 
 enum HymnSheetOmrError: Error, LocalizedError {
   case invalidUri(String)
@@ -26,8 +25,6 @@ enum HymnSheetOmrError: Error, LocalizedError {
 }
 
 public class HymnSheetOmrModule: Module {
-  private var cachedEnv: ORTEnv?
-
   public func definition() -> ModuleDefinition {
     Name("HymnSheetOmr")
 
@@ -100,22 +97,8 @@ public class HymnSheetOmrModule: Module {
       let grayPixels = self.toGrayscale(cgImage: cgImage)
       let staffBands = self.detectStaffBands(gray: grayPixels, width: imgW, height: imgH)
 
-      // 2. Run ONNX Runtime Encoder + KV-cache Decoder per staff
-      let env: ORTEnv
-      if let existing = self.cachedEnv {
-        env = existing
-      } else {
-        env = try ORTEnv(loggingLevel: .warning)
-        self.cachedEnv = env
-      }
-
-      let encOptions = try ORTSessionOptions()
-      try encOptions.setIntraOpNumThreads(2)
-      let decOptions = try ORTSessionOptions()
-      try decOptions.setIntraOpNumThreads(2)
-
-      let encoder = try ORTSession(env: env, modelPath: encUrl.path, sessionOptions: encOptions)
-      let decoder = try ORTSession(env: env, modelPath: decUrl.path, sessionOptions: decOptions)
+      // 2. Run ONNX Runtime Encoder + KV-cache Decoder per staff via C API runner
+      let runner = try HymnSheetOrtRunner(encoderPath: encUrl.path, decoderPath: decUrl.path)
 
       var stavesOut: [[String: Any]] = []
       for band in staffBands {
@@ -124,8 +107,7 @@ public class HymnSheetOmrModule: Module {
           imgW: imgW,
           imgH: imgH,
           band: band,
-          encoder: encoder,
-          decoder: decoder
+          runner: runner
         )
         stavesOut.append([
           "yTopNorm": Double(band.yTop) / Double(max(1, imgH)),
@@ -282,8 +264,7 @@ public class HymnSheetOmrModule: Module {
     imgW: Int,
     imgH: Int,
     band: StaffBand,
-    encoder: ORTSession,
-    decoder: ORTSession
+    runner: HymnSheetOrtRunner
   ) throws -> [[String: Any]] {
     let cropW = max(16, band.xRight - band.xLeft)
     let cropH = max(16, band.yBottom - band.yTop)
@@ -307,155 +288,22 @@ public class HymnSheetOmrModule: Module {
       }
     }
 
-    let inputData = inputFloats.withUnsafeBytes { NSMutableData(bytes: $0.baseAddress!, length: $0.count) }
-    let encInput = try ORTValue(
-      tensorData: inputData,
-      elementType: .float,
-      shape: [1, 1, NSNumber(value: targetH), NSNumber(value: clampedW)]
-    )
-
-    let encOutputs = try encoder.run(
-      withInputs: ["input": encInput],
-      outputNames: Set(["output"]),
-      runOptions: nil
-    )
-    guard let contextVal = encOutputs["output"] else {
-      throw HymnSheetOmrError.inferenceFailed("Không có kết quả từ bộ mã hóa khuông nhạc.")
+    let rawTokens: [[String: NSNumber]] = try inputFloats.withUnsafeBufferPointer { buf in
+      guard let base = buf.baseAddress else {
+        throw HymnSheetOmrError.inferenceFailed("Dữ liệu khuông nhạc trống.")
+      }
+      return try runner.runStaff(withInputFloats: base, height: targetH, width: clampedW)
     }
 
-    let contextInfo = try contextVal.tensorTypeAndShapeInfo()
-    let contextShape = contextInfo.shape.map { $0.intValue }
-    let seqVisual = contextShape.count >= 2 ? contextShape[1] : 1
-    let hiddenDim = contextShape.count >= 3 ? contextShape[2] : 512
-
-    // Reduced single-token context for step > 0
-    let contextData = try contextVal.tensorData() as Data
-    let sliceByteCount = min(contextData.count, hiddenDim * MemoryLayout<Float>.size)
-    let reducedContextData = NSMutableData(data: contextData.prefix(sliceByteCount))
-    let reducedContextVal = try ORTValue(
-      tensorData: reducedContextData,
-      elementType: .float,
-      shape: [1, 1, NSNumber(value: hiddenDim)]
-    )
-
-    // Initialize 32 empty KV-cache tensors: shape [1, 8, 0, 64]
-    let numCaches = 32
-    var caches: [ORTValue] = []
-    for _ in 0..<numCaches {
-      let emptyData = NSMutableData(length: 0)!
-      caches.append(try ORTValue(tensorData: emptyData, elementType: .float, shape: [1, 8, 0, 64]))
-    }
-
-    let baseOutputNames = [
-      "out_rhythms", "out_pitchs", "out_lifts",
-      "out_positions", "out_articulations", "out_slurs", "attention"
-    ]
-    let cacheOutputNames = (0..<numCaches).map { "cache_out\($0)" }
-    let allOutputNames = Set(baseOutputNames + cacheOutputNames)
-
-    var rhythmTok: Int64 = 1 // BOS
-    var pitchTok: Int64 = 0
-    var liftTok: Int64 = 0
-    var artTok: Int64 = 0
-    var slurTok: Int64 = 0
-
-    let eosToken: Int64 = 2
-    let maxSteps = 260
-    var decoded: [[String: Any]] = []
-
-    for step in 0..<maxSteps {
-      var inputs: [String: ORTValue] = [
-        "rhythms": try self.makeInt64Tensor([rhythmTok], shape: [1, 1]),
-        "pitchs": try self.makeInt64Tensor([pitchTok], shape: [1, 1]),
-        "lifts": try self.makeInt64Tensor([liftTok], shape: [1, 1]),
-        "articulations": try self.makeInt64Tensor([artTok], shape: [1, 1]),
-        "slurs": try self.makeInt64Tensor([slurTok], shape: [1, 1]),
-        "context": step == 0 ? contextVal : reducedContextVal,
-        "cache_len": try self.makeInt64Tensor([Int64(step)], shape: [1])
+    return rawTokens.map { tok in
+      [
+        "rhythmId": tok["rhythmId"]?.intValue ?? 0,
+        "pitchId": tok["pitchId"]?.intValue ?? 0,
+        "liftId": tok["liftId"]?.intValue ?? 0,
+        "positionId": tok["positionId"]?.intValue ?? 0,
+        "slurId": tok["slurId"]?.intValue ?? 0,
+        "xNorm": tok["xNorm"]?.doubleValue ?? 0.0
       ]
-      for i in 0..<numCaches {
-        inputs["cache_in\(i)"] = caches[i]
-      }
-
-      let out = try decoder.run(withInputs: inputs, outputNames: allOutputNames, runOptions: nil)
-      for i in 0..<numCaches {
-        if let nextCache = out["cache_out\(i)"] {
-          caches[i] = nextCache
-        }
-      }
-
-      let nextRhythm = try self.argmaxLastFloat(out["out_rhythms"])
-      if nextRhythm == eosToken { break }
-
-      let nextPitch = try self.argmaxLastFloat(out["out_pitchs"])
-      let nextLift = try self.argmaxLastFloat(out["out_lifts"])
-      let nextPos = try self.argmaxLastFloat(out["out_positions"])
-      let nextArt = try self.argmaxLastFloat(out["out_articulations"])
-      let nextSlur = try self.argmaxLastFloat(out["out_slurs"])
-      let xNorm = self.estimateAttentionX(out["attention"], visualTokens: seqVisual, widthPatches: clampedW / 16)
-
-      decoded.append([
-        "rhythmId": Int(nextRhythm),
-        "pitchId": Int(nextPitch),
-        "liftId": Int(nextLift),
-        "positionId": Int(nextPos),
-        "slurId": Int(nextSlur),
-        "xNorm": xNorm
-      ])
-
-      rhythmTok = nextRhythm
-      pitchTok = nextPitch
-      liftTok = nextLift
-      artTok = nextArt
-      slurTok = nextSlur
-    }
-
-    return decoded
-  }
-
-  private func makeInt64Tensor(_ values: [Int64], shape: [NSNumber]) throws -> ORTValue {
-    let data = values.withUnsafeBytes { NSMutableData(bytes: $0.baseAddress!, length: $0.count) }
-    return try ORTValue(tensorData: data, elementType: .int64, shape: shape)
-  }
-
-  private func argmaxLastFloat(_ value: ORTValue?) throws -> Int64 {
-    guard let value = value else { return 0 }
-    let data = try value.tensorData() as Data
-    let count = data.count / MemoryLayout<Float>.size
-    if count <= 0 { return 0 }
-    return data.withUnsafeBytes { rawBuf -> Int64 in
-      let floats = rawBuf.bindMemory(to: Float.self)
-      var bestIdx = 0
-      var bestVal = floats[0]
-      for i in 1..<count {
-        if floats[i] > bestVal {
-          bestVal = floats[i]
-          bestIdx = i
-        }
-      }
-      return Int64(bestIdx)
-    }
-  }
-
-  private func estimateAttentionX(_ value: ORTValue?, visualTokens: Int, widthPatches: Int) -> Double {
-    guard let value = value, widthPatches > 0, visualTokens > 0 else { return 0.0 }
-    guard let data = try? value.tensorData() as Data else { return 0.0 }
-    let count = data.count / MemoryLayout<Float>.size
-    if count < widthPatches { return 0.0 }
-
-    return data.withUnsafeBytes { rawBuf -> Double in
-      let floats = rawBuf.bindMemory(to: Float.self)
-      let start = max(0, count - visualTokens)
-      let len = count - start
-      var weightedSum = 0.0
-      var totalWeight = 0.0
-      for i in 0..<len {
-        let w = max(0.0, Double(floats[start + i]))
-        let col = i % widthPatches
-        weightedSum += w * (Double(col) + 0.5) / Double(widthPatches)
-        totalWeight += w
-      }
-      return totalWeight > 0 ? min(1.0, max(0.0, weightedSum / totalWeight)) : 0.0
     }
   }
 

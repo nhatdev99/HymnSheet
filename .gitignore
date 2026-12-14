@@ -5,3 +5,5 @@ expo-env.d.ts
 *.tsbuildinfo
 .wrangler/
 .env
+modules/hymnsheet-omr/ios/Frameworks/
+
