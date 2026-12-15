@@ -6,6 +6,7 @@ import { useFonts } from 'expo-font';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -25,6 +26,7 @@ import { FixedFunctionBar, InspectorTab } from './components/FixedFunctionBar';
 import { LyricsPanel } from './components/LyricsPanel';
 import { NoteInspector } from './components/NoteInspector';
 import { PerformanceScreen } from './components/PerformanceScreen';
+import { PlaybackBar } from './components/PlaybackBar';
 import { ScanScreen } from './components/ScanScreen';
 import { ScoreSheet, SheetViewMode } from './components/ScoreSheet';
 import { SetlistManager } from './components/SetlistManager';
@@ -43,10 +45,15 @@ import {
   keyLabel,
   Meter,
   METERS,
+  parseTempoBpm,
   Pitch,
+  PlaybackCursor,
+  PlaybackInstrument,
+  PlaybackLoopRange,
   readScores,
   Score,
 } from './score';
+import { auditionPitch } from './services/audioEngine';
 import {
   DEFAULT_DISPLAY_SETTINGS,
   DisplaySettings,
@@ -60,6 +67,7 @@ import {
   saveSetlists,
   Setlist,
 } from './services/performanceStorage';
+import { clampPlaybackBpm, PlaybackController } from './services/playbackController';
 import { styles } from './styles';
 import { palette } from './theme';
 
@@ -372,6 +380,7 @@ function Workspace() {
             key={score.id}
             score={score}
             displaySettings={displaySettings}
+            onChangeDisplaySettings={handleChangeDisplaySettings}
             onChange={updateScore}
             onOpenScan={() => setScanOpen(true)}
             onOpenDisplaySettings={() => setSettingsOpen(true)}
@@ -547,12 +556,14 @@ function Library({
 function Editor({
   score,
   displaySettings,
+  onChangeDisplaySettings,
   onChange,
   onOpenScan,
   onOpenDisplaySettings,
 }: {
   score: Score;
   displaySettings: DisplaySettings;
+  onChangeDisplaySettings: (next: DisplaySettings) => void;
   onChange: (score: Score) => void;
   onOpenScan: () => void;
   onOpenDisplaySettings: () => void;
@@ -572,15 +583,145 @@ function Editor({
   const [activeVerse, setActiveVerse] = useState(0);
   const [message, setMessage] = useState('');
 
+  // Playback state & controller
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playingPosition, setPlayingPosition] = useState<PlaybackCursor | null>(null);
+  const [playbackBpm, setPlaybackBpm] = useState<number>(() => parseTempoBpm(score.tempo) ?? 84);
+  const [loopRange, setLoopRange] = useState<PlaybackLoopRange | null>(null);
+
+  const editorScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const sheetOffsetYRef = useRef(0);
+  const measureRowYRef = useRef<Record<number, number>>({});
+  const lastScrolledRowYRef = useRef<number | null>(null);
+  const playbackRef = useRef<PlaybackController | null>(null);
+
+  if (!playbackRef.current) {
+    playbackRef.current = new PlaybackController({
+      onStateChange: playing => {
+        setIsPlaying(playing);
+        if (!playing) lastScrolledRowYRef.current = null;
+      },
+      onCursorChange: cursor => setPlayingPosition(cursor),
+    });
+  }
+
+  useEffect(() => {
+    setPlaybackBpm(parseTempoBpm(score.tempo) ?? 84);
+  }, [score.tempo]);
+
+  // Clamp loop range if measures are deleted
+  useEffect(() => {
+    setLoopRange(prev => {
+      if (!prev) return null;
+      const maxIdx = Math.max(0, score.measures.length - 1);
+      if (prev.startMeasure > maxIdx && prev.endMeasure > maxIdx) return null;
+      const s = Math.min(prev.startMeasure, maxIdx);
+      const e = Math.min(prev.endMeasure, maxIdx);
+      return s === prev.startMeasure && e === prev.endMeasure ? prev : { startMeasure: s, endMeasure: Math.max(s, e) };
+    });
+  }, [score.measures.length]);
+
+  useEffect(() => {
+    playbackRef.current?.updateScore(score);
+  }, [score]);
+
+  useEffect(() => {
+    playbackRef.current?.setBpm(playbackBpm);
+  }, [playbackBpm]);
+
+  useEffect(() => {
+    playbackRef.current?.setInstrument(displaySettings.playbackInstrument);
+  }, [displaySettings.playbackInstrument]);
+
+  useEffect(() => {
+    playbackRef.current?.setPlayChords(displaySettings.playbackChords);
+  }, [displaySettings.playbackChords]);
+
+  useEffect(() => {
+    playbackRef.current?.setPlayMetronome(displaySettings.playbackMetronome);
+  }, [displaySettings.playbackMetronome]);
+
+  useEffect(() => {
+    playbackRef.current?.setLoopRange(loopRange);
+  }, [loopRange]);
+
+  // Gently auto-scroll to keep the currently playing system row in view
+  useEffect(() => {
+    if (!isPlaying || !playingPosition || viewMode === 'focus') return;
+    const rowY = measureRowYRef.current[playingPosition.measureIndex];
+    if (rowY === undefined) return;
+    if (lastScrolledRowYRef.current !== null && Math.abs(rowY - lastScrolledRowYRef.current) < 4) {
+      return;
+    }
+    lastScrolledRowYRef.current = rowY;
+    editorScrollRef.current?.scrollTo({
+      y: Math.max(0, sheetOffsetYRef.current + rowY - 56),
+      animated: true,
+    });
+  }, [isPlaying, playingPosition, viewMode]);
+
+  // Stop audio cleanly on unmount or when app moves to background
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', nextState => {
+      if (nextState !== 'active') {
+        playbackRef.current?.stop(true);
+      }
+    });
+    return () => {
+      sub.remove();
+      playbackRef.current?.stop(false);
+    };
+  }, []);
+
   const safeMeasureIndex = Math.min(measureIndex, score.measures.length - 1);
   const activeMeasure = score.measures[safeMeasureIndex];
   const activeEntries = activeMeasure?.entries ?? [];
   const selected = entryIndex === null ? undefined : activeEntries[entryIndex];
 
+  function handleTogglePlayback() {
+    const ctrl = playbackRef.current;
+    if (!ctrl) return;
+    if (isPlaying) {
+      ctrl.stop(true);
+      return;
+    }
+    ctrl.start({
+      score,
+      bpm: playbackBpm,
+      instrument: displaySettings.playbackInstrument,
+      playChords: displaySettings.playbackChords,
+      playMetronome: displaySettings.playbackMetronome,
+      startMeasureIndex: safeMeasureIndex,
+      loopRange,
+    });
+  }
+
+  function handlePlayFromStart() {
+    const ctrl = playbackRef.current;
+    if (!ctrl) return;
+    ctrl.start({
+      score,
+      bpm: playbackBpm,
+      instrument: displaySettings.playbackInstrument,
+      playChords: displaySettings.playbackChords,
+      playMetronome: displaySettings.playbackMetronome,
+      startMeasureIndex: 0,
+      loopRange,
+    });
+  }
+
+  function handleChangePlaybackInstrument(next: PlaybackInstrument) {
+    onChangeDisplaySettings({ ...displaySettings, playbackInstrument: next });
+  }
+
   function selectMeasure(index: number) {
-    setMeasureIndex(Math.max(0, Math.min(score.measures.length - 1, index)));
+    const clamped = Math.max(0, Math.min(score.measures.length - 1, index));
+    setMeasureIndex(clamped);
     setEntryIndex(null);
     setMessage('');
+    if (isPlaying) {
+      playbackRef.current?.seekToMeasure(clamped);
+    }
   }
 
   function storeMeasureEntries(targetMeasureIdx: number, entries: Entry[]): boolean {
@@ -602,7 +743,7 @@ function Editor({
   function putEntryAtMeasure(targetMeasureIdx: number, pitch: Pitch | null) {
     const targetEntries = score.measures[targetMeasureIdx]?.entries ?? [];
     if (targetMeasureIdx === safeMeasureIndex && selected && entryIndex !== null) {
-      storeMeasureEntries(
+      const ok = storeMeasureEntries(
         targetMeasureIdx,
         targetEntries.map((entry, pos) =>
           pos === entryIndex
@@ -615,6 +756,9 @@ function Editor({
             : entry,
         ),
       );
+      if (ok && pitch && displaySettings.playbackTapAudition) {
+        auditionPitch(pitch, displaySettings.playbackInstrument);
+      }
       return;
     }
 
@@ -627,6 +771,9 @@ function Editor({
     if (ok) {
       setMeasureIndex(targetMeasureIdx);
       setEntryIndex(null);
+      if (pitch && displaySettings.playbackTapAudition) {
+        auditionPitch(pitch, displaySettings.playbackInstrument);
+      }
     }
   }
 
@@ -668,14 +815,18 @@ function Editor({
   function chooseAccidental(value: Accidental) {
     setAccidental(value);
     if (entryIndex !== null && selected?.pitch) {
-      storeMeasureEntries(
+      const nextPitch: Pitch = { ...selected.pitch, alter: value };
+      const ok = storeMeasureEntries(
         safeMeasureIndex,
         activeEntries.map((entry, idx) =>
           idx === entryIndex && entry.pitch
-            ? { ...entry, pitch: { ...entry.pitch, alter: value } }
+            ? { ...entry, pitch: nextPitch }
             : entry,
         ),
       );
+      if (ok && displaySettings.playbackTapAudition) {
+        auditionPitch(nextPitch, displaySettings.playbackInstrument);
+      }
     }
   }
 
@@ -821,6 +972,14 @@ function Editor({
           score={score}
           measureIndex={safeMeasureIndex}
           entryIndex={entryIndex}
+          chordStyle={displaySettings.chordStyle}
+          chordDensity={displaySettings.chordDensity}
+          onChangeChordStyle={chordStyle =>
+            onChangeDisplaySettings({ ...displaySettings, chordStyle })
+          }
+          onChangeChordDensity={chordDensity =>
+            onChangeDisplaySettings({ ...displaySettings, chordDensity })
+          }
           onChangeScore={onChange}
         />
       )}
@@ -852,6 +1011,7 @@ function Editor({
     >
       {/* Scrollable Sheet Music Area */}
       <ScrollView
+        ref={editorScrollRef}
         style={styles.mainScroll}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={styles.editorScrollContent}
@@ -925,7 +1085,48 @@ function Editor({
 
           <TransposeBar score={score} onChange={onChange} />
 
-          <View style={[styles.editorColumns, wide && styles.editorColumnsWide]}>
+          <PlaybackBar
+            isPlaying={isPlaying}
+            bpm={playbackBpm}
+            instrument={displaySettings.playbackInstrument}
+            playChords={displaySettings.playbackChords}
+            playMetronome={displaySettings.playbackMetronome}
+            tapAudition={displaySettings.playbackTapAudition}
+            showTapAuditionToggle
+            activeMeasureIndex={safeMeasureIndex}
+            totalMeasures={score.measures.length}
+            loopRange={loopRange}
+            onTogglePlay={handleTogglePlayback}
+            onPlayFromStart={handlePlayFromStart}
+            onChangeBpm={next => setPlaybackBpm(clampPlaybackBpm(next))}
+            onChangeInstrument={handleChangePlaybackInstrument}
+            onToggleChords={() =>
+              onChangeDisplaySettings({
+                ...displaySettings,
+                playbackChords: !displaySettings.playbackChords,
+              })
+            }
+            onToggleMetronome={() =>
+              onChangeDisplaySettings({
+                ...displaySettings,
+                playbackMetronome: !displaySettings.playbackMetronome,
+              })
+            }
+            onToggleTapAudition={() =>
+              onChangeDisplaySettings({
+                ...displaySettings,
+                playbackTapAudition: !displaySettings.playbackTapAudition,
+              })
+            }
+            onChangeLoopRange={setLoopRange}
+          />
+
+          <View
+            style={[styles.editorColumns, wide && styles.editorColumnsWide]}
+            onLayout={e => {
+              sheetOffsetYRef.current = e.nativeEvent.layout.y;
+            }}
+          >
             <View style={[styles.scorePanel, wide && styles.scorePanelWide]}>
               <View style={styles.panelHeader}>
                 <Text accessibilityRole="header" style={styles.editorSectionTitle}>
@@ -957,12 +1158,19 @@ function Editor({
                 viewMode={viewMode}
                 activeMeasure={safeMeasureIndex}
                 selectedEntry={entryIndex}
+                playingPosition={playingPosition}
+                loopRange={loopRange}
                 activeVerse={activeTab === 'lyrics' ? activeVerse : undefined}
                 displaySettings={displaySettings}
                 onSelectMeasure={selectMeasure}
                 onSelectEntry={selectPosition}
                 onSelectChord={selectChordPosition}
                 onAddNote={(mIdx, pitch) => putEntryAtMeasure(mIdx, pitch)}
+                onMeasureRowLayout={(indices, y) => {
+                  for (const idx of indices) {
+                    measureRowYRef.current[idx] = y;
+                  }
+                }}
               />
 
               {message ? (
@@ -1077,6 +1285,8 @@ function Editor({
         dotted={dotted}
         accidental={accidental}
         activeVerse={activeVerse}
+        chordStyle={displaySettings.chordStyle}
+        chordDensity={displaySettings.chordDensity}
         onChangeTab={handleChangeTab}
         onToggleDrawer={() => setDrawerOpen(v => !v)}
         onToggleViewMode={() => setViewMode(m => (m === 'system' ? 'focus' : 'system'))}

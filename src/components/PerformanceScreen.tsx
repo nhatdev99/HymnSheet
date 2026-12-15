@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
+  AppState,
   GestureResponderEvent,
   NativeScrollEvent,
   NativeSyntheticEvent,
@@ -22,6 +23,8 @@ import {
   MAX_SCROLL_SPEED,
   MIN_SCROLL_SPEED,
   parseTempoBpm,
+  PlaybackCursor,
+  PlaybackLoopRange,
   Score,
   shortKeyLabel,
   suggestGuitarCapos,
@@ -38,10 +41,12 @@ import {
   PerformancePrefs,
   savePerformancePrefs,
 } from '../services/performanceStorage';
+import { clampPlaybackBpm, PlaybackController } from '../services/playbackController';
 import { fonts, SHEET_THEMES, STAGE_THEME_OPTIONS, StageThemeId } from '../theme';
+import { PlaybackBar } from './PlaybackBar';
 import { ScoreSheet } from './ScoreSheet';
 
-type DrawerKind = 'tone' | 'display' | 'queue' | null;
+type DrawerKind = 'tone' | 'display' | 'queue' | 'audio' | null;
 
 type Props = {
   queue: Score[];
@@ -89,6 +94,12 @@ export function PerformanceScreen({
   const [edgeFlash, setEdgeFlash] = useState<'left' | 'right' | null>(null);
   const [prefs, setPrefs] = useState<PerformancePrefs>(DEFAULT_PERFORMANCE_PREFS);
 
+  // Playback state & controller (uses live-transposed soundingScore!)
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playingPosition, setPlayingPosition] = useState<PlaybackCursor | null>(null);
+  const [playbackBpm, setPlaybackBpm] = useState(84);
+  const [loopRange, setLoopRange] = useState<PlaybackLoopRange | null>(null);
+
   // Zero-re-render animated progress bar & non-stuttering auto-scroll refs
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const progressAnim = useRef(new Animated.Value(0)).current;
@@ -98,8 +109,22 @@ export function PerformanceScreen({
   const showTopRef = useRef(false);
   const viewportHRef = useRef(windowHeight);
   const contentHRef = useRef(windowHeight);
+  const sheetOffsetYRef = useRef(0);
+  const measureRowYRef = useRef<Record<number, number>>({});
+  const lastScrolledRowYRef = useRef<number | null>(null);
+  const playbackRef = useRef<PlaybackController | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  if (!playbackRef.current) {
+    playbackRef.current = new PlaybackController({
+      onStateChange: playing => {
+        setIsPlaying(playing);
+        if (!playing) lastScrolledRowYRef.current = null;
+      },
+      onCursorChange: cursor => setPlayingPosition(cursor),
+    });
+  }
 
   useEffect(() => {
     autoScrollingRef.current = autoScrolling;
@@ -110,7 +135,14 @@ export function PerformanceScreen({
   }, []);
 
   useEffect(() => {
+    const sub = AppState.addEventListener('change', nextState => {
+      if (nextState !== 'active') {
+        playbackRef.current?.stop(true);
+      }
+    });
     return () => {
+      sub.remove();
+      playbackRef.current?.stop(false);
       if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
     };
@@ -135,6 +167,89 @@ export function PerformanceScreen({
     [currentScore?.tempo],
   );
 
+  useEffect(() => {
+    setPlaybackBpm(detectedBpm ?? 84);
+  }, [detectedBpm, safeIndex]);
+
+  useEffect(() => {
+    if (transformed) {
+      playbackRef.current?.updateScore(transformed.soundingScore);
+    }
+  }, [transformed]);
+
+  useEffect(() => {
+    playbackRef.current?.setBpm(playbackBpm);
+  }, [playbackBpm]);
+
+  useEffect(() => {
+    playbackRef.current?.setInstrument(displaySettings.playbackInstrument);
+  }, [displaySettings.playbackInstrument]);
+
+  useEffect(() => {
+    playbackRef.current?.setPlayChords(displaySettings.playbackChords);
+  }, [displaySettings.playbackChords]);
+
+  useEffect(() => {
+    playbackRef.current?.setPlayMetronome(displaySettings.playbackMetronome);
+  }, [displaySettings.playbackMetronome]);
+
+  useEffect(() => {
+    playbackRef.current?.setLoopRange(loopRange);
+  }, [loopRange]);
+
+  // Gently follow currently playing system row when playback is active
+  useEffect(() => {
+    if (!isPlaying || !playingPosition) return;
+    const rowY = measureRowYRef.current[playingPosition.measureIndex];
+    if (rowY === undefined) return;
+    if (lastScrolledRowYRef.current !== null && Math.abs(rowY - lastScrolledRowYRef.current) < 4) {
+      return;
+    }
+    lastScrolledRowYRef.current = rowY;
+    const maxScroll = Math.max(0, contentHRef.current - viewportHRef.current);
+    const targetY = Math.max(0, Math.min(maxScroll, sheetOffsetYRef.current + rowY - 72));
+    exactScrollYRef.current = targetY;
+    lastDispatchedYRef.current = targetY;
+    scrollRef.current?.scrollTo({ y: targetY, animated: true });
+    updateProgressBar(targetY, maxScroll);
+  }, [isPlaying, playingPosition]);
+
+  function handleTogglePlayback() {
+    const ctrl = playbackRef.current;
+    if (!ctrl || !transformed) return;
+    if (isPlaying) {
+      ctrl.stop(true);
+      return;
+    }
+    autoScrollingRef.current = false;
+    setAutoScrolling(false);
+    ctrl.start({
+      score: transformed.soundingScore,
+      bpm: playbackBpm,
+      instrument: displaySettings.playbackInstrument,
+      playChords: displaySettings.playbackChords,
+      playMetronome: displaySettings.playbackMetronome,
+      startMeasureIndex: playingPosition?.measureIndex ?? 0,
+      loopRange,
+    });
+  }
+
+  function handlePlayFromStart() {
+    const ctrl = playbackRef.current;
+    if (!ctrl || !transformed) return;
+    autoScrollingRef.current = false;
+    setAutoScrolling(false);
+    ctrl.start({
+      score: transformed.soundingScore,
+      bpm: playbackBpm,
+      instrument: displaySettings.playbackInstrument,
+      playChords: displaySettings.playbackChords,
+      playMetronome: displaySettings.playbackMetronome,
+      startMeasureIndex: 0,
+      loopRange,
+    });
+  }
+
   function syncBackToTopFlag(y: number) {
     const next = y > 40;
     if (next !== showTopRef.current) {
@@ -158,6 +273,10 @@ export function PerformanceScreen({
   }
 
   function switchSong(targetIndex: number) {
+    playbackRef.current?.stop(true);
+    setLoopRange(null);
+    measureRowYRef.current = {};
+    lastScrolledRowYRef.current = null;
     const clamped = Math.max(0, Math.min(queue.length - 1, targetIndex));
     setCurrentIndex(clamped);
     setSemitones(0);
@@ -460,16 +579,33 @@ export function PerformanceScreen({
             </View>
 
             {/* Read-only PDF-fitted elastic vector sheet */}
-            <ScoreSheet
-              score={transformed.displayScore}
-              viewMode="system"
-              activeMeasure={0}
-              selectedEntry={null}
-              displaySettings={displaySettings}
-              sheetPalette={sp}
-              fitToWidth={displaySettings.fitToWidth}
-              readOnly
-            />
+            <View
+              style={{ width: '100%' }}
+              onLayout={e => {
+                sheetOffsetYRef.current = e.nativeEvent.layout.y;
+              }}
+            >
+              <ScoreSheet
+                score={transformed.displayScore}
+                viewMode="system"
+                activeMeasure={0}
+                selectedEntry={null}
+                playingPosition={playingPosition}
+                loopRange={loopRange}
+                displaySettings={displaySettings}
+                sheetPalette={sp}
+                fitToWidth={displaySettings.fitToWidth}
+                readOnly
+                onPressMeasureInReadOnly={
+                  isPlaying ? mIdx => playbackRef.current?.seekToMeasure(mIdx) : undefined
+                }
+                onMeasureRowLayout={(indices, y) => {
+                  for (const idx of indices) {
+                    measureRowYRef.current[idx] = y;
+                  }
+                }}
+              />
+            </View>
           </Pressable>
         </ScrollView>
 
@@ -498,12 +634,12 @@ export function PerformanceScreen({
             ]}
           >
             <Ionicons
-              name={autoScrolling ? 'pause' : 'ellipsis-horizontal'}
+              name={isPlaying ? 'volume-high' : autoScrolling ? 'pause' : 'ellipsis-horizontal'}
               size={15}
               color={sp.chromeText}
             />
             <Text style={[styles.revealPillText, { color: sp.chromeText }]}>
-              {autoScrolling ? 'Đang cuộn' : 'Công cụ'}
+              {isPlaying ? 'Đang phát' : autoScrolling ? 'Đang cuộn' : 'Công cụ'}
             </Text>
           </Pressable>
         )}
@@ -1095,6 +1231,60 @@ export function PerformanceScreen({
               </View>
             )}
 
+            {activeDrawer === 'audio' && (
+              <View
+                testID="performance-audio-drawer"
+                style={[
+                  styles.drawer,
+                  { backgroundColor: sp.chromeBg, borderColor: sp.chromeBorder },
+                ]}
+              >
+                <View style={styles.drawerHeader}>
+                  <Text style={[styles.drawerTitle, { color: sp.chromeText }]}>
+                    Nghe thử & Tập hát ({soundingKeyText})
+                  </Text>
+                  <Pressable onPress={() => setActiveDrawer(null)} style={styles.drawerCloseBtn}>
+                    <Text style={[styles.drawerClose, { color: sp.chromeMuted }]}>Đóng</Text>
+                    <Ionicons name="chevron-down" size={15} color={sp.chromeMuted} />
+                  </Pressable>
+                </View>
+                <PlaybackBar
+                  isPlaying={isPlaying}
+                  bpm={playbackBpm}
+                  instrument={displaySettings.playbackInstrument}
+                  playChords={displaySettings.playbackChords}
+                  playMetronome={displaySettings.playbackMetronome}
+                  activeMeasureIndex={playingPosition?.measureIndex ?? 0}
+                  totalMeasures={currentScore.measures.length}
+                  loopRange={loopRange}
+                  stagePalette={sp}
+                  alwaysExpanded
+                  onTogglePlay={handleTogglePlayback}
+                  onPlayFromStart={handlePlayFromStart}
+                  onChangeBpm={next => setPlaybackBpm(clampPlaybackBpm(next))}
+                  onChangeInstrument={next =>
+                    onChangeDisplaySettings({ ...displaySettings, playbackInstrument: next })
+                  }
+                  onToggleChords={() =>
+                    onChangeDisplaySettings({
+                      ...displaySettings,
+                      playbackChords: !displaySettings.playbackChords,
+                    })
+                  }
+                  onToggleMetronome={() =>
+                    onChangeDisplaySettings({
+                      ...displaySettings,
+                      playbackMetronome: !displaySettings.playbackMetronome,
+                    })
+                  }
+                  onChangeLoopRange={setLoopRange}
+                />
+                <Text style={[styles.helperText, { color: sp.chromeMuted }]}>
+                  Khi đang phát, chạm bất kỳ ô nhịp nào trên bản nhạc để nhảy tới phát ngay từ ô đó.
+                </Text>
+              </View>
+            )}
+
             {/* Main Compact Bottom Dock with Ionicons */}
             <View
               testID="performance-bottom-dock"
@@ -1109,7 +1299,12 @@ export function PerformanceScreen({
                   accessibilityRole="button"
                   accessibilityLabel={autoScrolling ? 'Tạm dừng tự cuộn' : 'Bắt đầu tự cuộn'}
                   testID="performance-autoscroll-toggle"
-                  onPress={() => setAutoScrolling(v => !v)}
+                  onPress={() => {
+                    if (!autoScrolling && isPlaying) {
+                      playbackRef.current?.stop(true);
+                    }
+                    setAutoScrolling(v => !v);
+                  }}
                   style={[
                     styles.dockBtn,
                     {
@@ -1132,7 +1327,7 @@ export function PerformanceScreen({
                       },
                     ]}
                   >
-                    {autoScrolling ? 'Dừng' : 'Tự cuộn'}
+                    {autoScrolling ? 'Dừng' : 'Cuộn'}
                   </Text>
                 </Pressable>
 
@@ -1182,6 +1377,47 @@ export function PerformanceScreen({
 
               {/* Quick tool pills */}
               <View style={styles.toolCluster}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Nghe thử giai điệu và hợp âm"
+                  testID="performance-audio-btn"
+                  onPress={() => toggleDrawer('audio')}
+                  style={[
+                    styles.dockBtn,
+                    {
+                      backgroundColor:
+                        activeDrawer === 'audio' || isPlaying
+                          ? sp.chromeButtonActiveBg
+                          : sp.chromeButtonBg,
+                    },
+                  ]}
+                >
+                  <Ionicons
+                    name={isPlaying ? 'volume-high' : 'volume-medium-outline'}
+                    size={15}
+                    color={
+                      activeDrawer === 'audio' || isPlaying
+                        ? sp.chromeButtonActiveText
+                        : sp.chromeText
+                    }
+                  />
+                  {!isCompact && (
+                    <Text
+                      style={[
+                        styles.dockBtnText,
+                        {
+                          color:
+                            activeDrawer === 'audio' || isPlaying
+                              ? sp.chromeButtonActiveText
+                              : sp.chromeText,
+                        },
+                      ]}
+                    >
+                      {isPlaying ? 'Đang phát' : 'Nghe'}
+                    </Text>
+                  )}
+                </Pressable>
+
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="Đổi giọng và Capo"

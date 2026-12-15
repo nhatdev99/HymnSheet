@@ -47,6 +47,7 @@ export * from './music/chords';
 export * from './music/beaming';
 export * from './music/layout';
 export * from './music/performance';
+export * from './music/playback';
 
 export function createScore(overrides?: Partial<Omit<Score, 'version' | 'id'>>): Score {
   return {

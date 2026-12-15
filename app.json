@@ -2,7 +2,7 @@
   "expo": {
     "name": "HymnSheet",
     "slug": "hymnsheet",
-    "version": "0.4.0",
+    "version": "1.0.0",
     "orientation": "default",
     "userInterfaceStyle": "light",
     "icon": "./assets/icon.png",

@@ -1,9 +1,11 @@
+import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo, useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   applySuggestedChords,
   ChordDensity,
   ChordStyle,
+  describeMeasureHarmonyContext,
   LETTERS,
   normalizeChordSymbol,
   Score,
@@ -32,12 +34,25 @@ type Props = {
   score: Score;
   measureIndex: number;
   entryIndex: number | null;
+  chordStyle?: ChordStyle;
+  chordDensity?: ChordDensity;
+  onChangeChordStyle?: (next: ChordStyle) => void;
+  onChangeChordDensity?: (next: ChordDensity) => void;
   onChangeScore: (next: Score) => void;
 };
 
-export function ChordPanel({ score, measureIndex, entryIndex, onChangeScore }: Props) {
-  const [style, setStyle] = useState<ChordStyle>('basic');
-  const [density, setDensity] = useState<ChordDensity>('1-per-bar');
+export function ChordPanel({
+  score,
+  measureIndex,
+  entryIndex,
+  chordStyle,
+  chordDensity,
+  onChangeChordStyle,
+  onChangeChordDensity,
+  onChangeScore,
+}: Props) {
+  const [localStyle, setLocalStyle] = useState<ChordStyle>('expressive');
+  const [localDensity, setLocalDensity] = useState<ChordDensity>('auto');
   const [customChord, setCustomChord] = useState('');
   const [root, setRoot] = useState('C');
   const [rootAcc, setRootAcc] = useState<'' | '#' | 'b'>('');
@@ -45,13 +60,31 @@ export function ChordPanel({ score, measureIndex, entryIndex, onChangeScore }: P
   const [bass, setBass] = useState('');
   const [feedback, setFeedback] = useState('');
 
+  const style = chordStyle ?? localStyle;
+  const density = chordDensity ?? localDensity;
+
+  function handleSelectStyle(next: ChordStyle) {
+    if (onChangeChordStyle) onChangeChordStyle(next);
+    else setLocalStyle(next);
+  }
+
+  function handleSelectDensity(next: ChordDensity) {
+    if (onChangeChordDensity) onChangeChordDensity(next);
+    else setLocalDensity(next);
+  }
+
   const measure = score.measures[measureIndex];
   const targetEntryIndex = entryIndex !== null ? entryIndex : measure?.entries.length ? 0 : null;
   const targetEntry = targetEntryIndex !== null ? measure?.entries[targetEntryIndex] : undefined;
 
   const measureSuggestions = useMemo(
-    () => suggestChordsForMeasure(score, measureIndex, style, density),
-    [score, measureIndex, style, density],
+    () => suggestChordsForMeasure(score, measureIndex, style, density, targetEntryIndex),
+    [score, measureIndex, style, density, targetEntryIndex],
+  );
+
+  const harmonyContext = useMemo(
+    () => describeMeasureHarmonyContext(score, measureIndex, entryIndex),
+    [score, measureIndex, entryIndex],
   );
 
   function setChordAtTarget(symbol: string | undefined) {
@@ -92,12 +125,12 @@ export function ChordPanel({ score, measureIndex, entryIndex, onChangeScore }: P
     onChangeScore(result.score);
     if (result.appliedCount === 0 && result.skippedCount > 0) {
       setFeedback(
-        `Đã giữ nguyên ${result.skippedCount} hợp âm hiện có. Bấm “Gợi ý lại toàn bộ (ghi đè)” nếu muốn thay thế.`,
+        `Đã giữ nguyên ${result.skippedCount} hợp âm hiện có. Bấm “Gợi ý lại toàn bộ” nếu muốn thay thế.`,
       );
     } else if (result.appliedCount === 0) {
       setFeedback('Chưa có giai điệu để phân tích hợp âm. Hãy nhập vài nốt nhạc trước.');
     } else {
-      const skippedText = result.skippedCount > 0 ? ` (giữ nguyên ${result.skippedCount} ô đã có sẵn)` : '';
+      const skippedText = result.skippedCount > 0 ? ` (giữ nguyên ${result.skippedCount} vị trí đã có)` : '';
       setFeedback(`Đã gợi ý ${result.appliedCount} hợp âm${skippedText}.`);
     }
   }
@@ -120,33 +153,52 @@ export function ChordPanel({ score, measureIndex, entryIndex, onChangeScore }: P
     <View style={styles.container}>
       {/* Harmony Style & Density */}
       <View style={styles.section}>
-        <Text style={styles.label}>Phong cách gợi ý hòa âm</Text>
+        <Text style={styles.label}>Phong cách hòa âm</Text>
         <View style={styles.row}>
           <Button
-            label="Cơ bản (dễ đệm)"
+            label="Cơ bản"
+            accessibilityLabel="Phong cách cơ bản dễ đệm"
             selected={style === 'basic'}
             compact
-            onPress={() => setStyle('basic')}
+            onPress={() => handleSelectStyle('basic')}
           />
           <Button
-            label="Nâng cao (màu & bass đảo)"
+            label="Truyền cảm"
+            accessibilityLabel="Phong cách truyền cảm khớp cường độ"
+            selected={style === 'expressive'}
+            compact
+            onPress={() => handleSelectStyle('expressive')}
+          />
+          <Button
+            label="Phong phú"
+            accessibilityLabel="Phong cách phong phú nhiều màu hợp âm"
             selected={style === 'rich'}
             compact
-            onPress={() => setStyle('rich')}
+            onPress={() => handleSelectStyle('rich')}
           />
         </View>
+        <Text style={styles.label}>Mật độ đổi hợp âm</Text>
         <View style={styles.row}>
           <Button
-            label="1 hợp âm / ô"
-            selected={density === '1-per-bar'}
+            label="Tự động"
+            accessibilityLabel="Tự động đổi hợp âm theo giai điệu"
+            selected={density === 'auto'}
             compact
-            onPress={() => setDensity('1-per-bar')}
+            onPress={() => handleSelectDensity('auto')}
           />
           <Button
-            label="2 hợp âm / ô"
+            label="1 / ô"
+            accessibilityLabel="1 hợp âm mỗi ô nhịp"
+            selected={density === '1-per-bar'}
+            compact
+            onPress={() => handleSelectDensity('1-per-bar')}
+          />
+          <Button
+            label="2 / ô"
+            accessibilityLabel="2 hợp âm mỗi ô nhịp"
             selected={density === '2-per-bar'}
             compact
-            onPress={() => setDensity('2-per-bar')}
+            onPress={() => handleSelectDensity('2-per-bar')}
           />
         </View>
       </View>
@@ -154,12 +206,15 @@ export function ChordPanel({ score, measureIndex, entryIndex, onChangeScore }: P
       {/* Auto-suggest actions */}
       <View style={styles.section}>
         <View style={styles.row}>
-          <Button
-            label="✨ Gợi ý chỗ trống"
-            tone="primary"
-            compact
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Gợi ý chỗ trống"
             onPress={() => runAutoSuggest(false, false)}
-          />
+            style={({ pressed }) => [styles.primaryIconBtn, pressed && styles.pressed]}
+          >
+            <Ionicons name="sparkles-outline" size={14} color="#ffffff" />
+            <Text style={styles.primaryIconBtnText}>Gợi ý chỗ trống</Text>
+          </Pressable>
           <Button
             label="Gợi ý ô này"
             compact
@@ -168,7 +223,7 @@ export function ChordPanel({ score, measureIndex, entryIndex, onChangeScore }: P
         </View>
         <View style={styles.row}>
           <Button
-            label="Gợi ý lại toàn bộ (ghi đè)"
+            label="Gợi ý lại toàn bộ"
             compact
             onPress={() => runAutoSuggest(true, false)}
           />
@@ -176,14 +231,21 @@ export function ChordPanel({ score, measureIndex, entryIndex, onChangeScore }: P
         </View>
       </View>
 
-      {/* Top 3 suggestions for active measure */}
+      {/* Top 3 suggestions for active measure / selected note */}
       <View style={styles.divider} />
       <View style={styles.section}>
         <View style={styles.rowBetween}>
-          <Text style={styles.heading}>Gợi ý cho ô nhịp {measureIndex + 1}</Text>
+          <Text style={styles.heading}>
+            Gợi ý cho ô nhịp {measureIndex + 1}
+            {entryIndex !== null ? ' · nốt đang chọn' : ''}
+          </Text>
           {targetEntry?.chord && (
             <Button label={`Xóa (${targetEntry.chord})`} danger compact onPress={() => setChordAtTarget(undefined)} />
           )}
+        </View>
+        <View style={styles.contextPill}>
+          <Ionicons name="pulse-outline" size={13} color={p.accent} />
+          <Text style={styles.contextText}>{harmonyContext}</Text>
         </View>
         <View style={styles.suggestionList}>
           {measureSuggestions.map((item, idx) => (
@@ -327,6 +389,44 @@ const styles = StyleSheet.create({
     height: 1,
     backgroundColor: p.border,
     marginVertical: 2,
+  },
+  primaryIconBtn: {
+    minHeight: 34,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: p.accent,
+    backgroundColor: p.accent,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+  },
+  primaryIconBtnText: {
+    color: '#ffffff',
+    fontFamily: fonts.strong,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  pressed: {
+    opacity: 0.72,
+  },
+  contextPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: p.accentSoft,
+    borderRadius: 8,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    alignSelf: 'flex-start',
+  },
+  contextText: {
+    color: p.accent,
+    fontFamily: fonts.strong,
+    fontSize: 11.5,
+    lineHeight: 16,
   },
   suggestionList: {
     gap: 6,

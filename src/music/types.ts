@@ -14,8 +14,8 @@ export type Meter = (typeof METERS)[number];
 
 export type Accidental = -1 | 0 | 1;
 export type Mode = 'major' | 'minor';
-export type ChordStyle = 'basic' | 'rich';
-export type ChordDensity = '1-per-bar' | '2-per-bar';
+export type ChordStyle = 'basic' | 'expressive' | 'rich';
+export type ChordDensity = 'auto' | '1-per-bar' | '2-per-bar';
 
 export const SLUR_MARKS = ['start', 'end'] as const;
 export type SlurMark = (typeof SLUR_MARKS)[number];
@@ -125,6 +125,13 @@ export type ChordSuggestion = {
   degree: string;
   reason: string;
   score: number;
+};
+
+export type PlaybackInstrument = 'piano' | 'organ' | 'guitar';
+
+export type PlaybackLoopRange = {
+  startMeasure: number;
+  endMeasure: number;
 };
 
 export type ScanResult = {

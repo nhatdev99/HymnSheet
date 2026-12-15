@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["HymnSheetAudioModule"]
+  },
+  "android": {
+    "modules": ["com.hymnsheet.audio.HymnSheetAudioModule"]
+  }
+}

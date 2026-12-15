@@ -6,6 +6,8 @@ import {
   applySuggestedChords,
   BaseDuration,
   canDotDuration,
+  ChordDensity,
+  ChordStyle,
   DURATIONS,
   effectiveKeyAtMeasure,
   Entry,
@@ -38,6 +40,8 @@ type Props = {
   dotted: boolean;
   accidental: Accidental;
   activeVerse: number;
+  chordStyle?: ChordStyle;
+  chordDensity?: ChordDensity;
   onChangeTab: (tab: InspectorTab) => void;
   onToggleDrawer: () => void;
   onToggleViewMode: () => void;
@@ -135,6 +139,8 @@ export function FixedFunctionBar({
   dotted,
   accidental,
   activeVerse,
+  chordStyle = 'expressive',
+  chordDensity = 'auto',
   onChangeTab,
   onToggleDrawer,
   onToggleViewMode,
@@ -161,8 +167,11 @@ export function FixedFunctionBar({
     targetChordEntryIndex !== null ? measure?.entries[targetChordEntryIndex] : undefined;
 
   const quickChords = useMemo(
-    () => (activeTab === 'chords' ? suggestChordsForMeasure(score, measureIndex, 'basic', '1-per-bar') : []),
-    [activeTab, score, measureIndex],
+    () =>
+      activeTab === 'chords'
+        ? suggestChordsForMeasure(score, measureIndex, chordStyle, chordDensity, targetChordEntryIndex)
+        : [],
+    [activeTab, score, measureIndex, chordStyle, chordDensity, targetChordEntryIndex],
   );
 
   function handleQuickTranspose(semitones: -1 | 1) {
@@ -172,8 +181,8 @@ export function FixedFunctionBar({
 
   function handleQuickSuggestChords() {
     const res = applySuggestedChords(score, {
-      style: 'basic',
-      density: '1-per-bar',
+      style: chordStyle,
+      density: chordDensity,
       overwriteExisting: false,
     });
     onChangeScore(res.score);

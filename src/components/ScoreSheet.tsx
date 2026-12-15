@@ -12,6 +12,8 @@ import {
   measureLength,
   packMeasuresIntoRows,
   Pitch,
+  PlaybackCursor,
+  PlaybackLoopRange,
   samePitch,
   Score,
   shortKeyLabel,
@@ -30,6 +32,8 @@ type Props = {
   viewMode: SheetViewMode;
   activeMeasure: number;
   selectedEntry: number | null;
+  playingPosition?: PlaybackCursor | null;
+  loopRange?: PlaybackLoopRange | null;
   activeVerse?: number;
   displaySettings?: DisplaySettings;
   sheetPalette?: SheetPalette;
@@ -39,6 +43,8 @@ type Props = {
   onSelectEntry?: (measureIndex: number, entryIndex: number) => void;
   onSelectChord?: (measureIndex: number, entryIndex: number) => void;
   onAddNote?: (measureIndex: number, pitch: Pitch) => void;
+  onPressMeasureInReadOnly?: (measureIndex: number) => void;
+  onMeasureRowLayout?: (measureIndices: number[], y: number, height: number) => void;
 };
 
 function computeMeasureDerivedProps(score: Score, mIdx: number) {
@@ -88,6 +94,8 @@ export const ScoreSheet = React.memo(function ScoreSheet({
   viewMode,
   activeMeasure,
   selectedEntry,
+  playingPosition = null,
+  loopRange = null,
   activeVerse,
   displaySettings = DEFAULT_DISPLAY_SETTINGS,
   sheetPalette = SHEET_THEMES.light,
@@ -97,6 +105,8 @@ export const ScoreSheet = React.memo(function ScoreSheet({
   onSelectEntry,
   onSelectChord,
   onAddNote,
+  onPressMeasureInReadOnly,
+  onMeasureRowLayout,
 }: Props) {
   const { width: windowWidth } = useWindowDimensions();
   const [containerWidth, setContainerWidth] = useState(0);
@@ -169,6 +179,11 @@ export const ScoreSheet = React.memo(function ScoreSheet({
           keySignature={derived.effectiveKey}
           verseCount={score.verseCount}
           selectedEntry={selectedEntry}
+          playingEntry={
+            playingPosition && playingPosition.measureIndex === activeMeasure
+              ? playingPosition.entryIndex
+              : null
+          }
           activeVerse={activeVerse}
           musicFont={musicFont}
           stepPx={focusStep}
@@ -245,12 +260,24 @@ export const ScoreSheet = React.memo(function ScoreSheet({
 
   const dense = packed.stepPx <= 5.2;
   const rowWidth = packed.needsHorizontalScroll ? packed.contentWidth : undefined;
+  const loopLo = loopRange ? Math.min(loopRange.startMeasure, loopRange.endMeasure) : -1;
+  const loopHi = loopRange ? Math.max(loopRange.startMeasure, loopRange.endMeasure) : -1;
 
   const content = (
     <View style={[styles.sheetContainer, rowWidth ? { width: rowWidth } : undefined]}>
       {packed.rows.map((row, rowIdx) => (
         <View
           key={rowIdx}
+          onLayout={
+            onMeasureRowLayout
+              ? e =>
+                  onMeasureRowLayout(
+                    row.measureIndices,
+                    e.nativeEvent.layout.y,
+                    e.nativeEvent.layout.height,
+                  )
+              : undefined
+          }
           style={[
             styles.systemRow,
             { backgroundColor: sheetPalette.rowBg, borderColor: sheetPalette.rowBorder },
@@ -264,22 +291,35 @@ export const ScoreSheet = React.memo(function ScoreSheet({
             const isLastInScore = mIdx === score.measures.length - 1;
             const isPickup = Boolean(score.pickup && mIdx === 0);
             const isActive = !readOnly && mIdx === activeMeasure;
+            const isPlayingMeasure = playingPosition?.measureIndex === mIdx;
+            const isInLoop = loopRange !== null && mIdx >= loopLo && mIdx <= loopHi;
             const displayNum = score.pickup ? mIdx : mIdx + 1;
             const derived = computeMeasureDerivedProps(score, mIdx);
             const hasMidKeyChange = Boolean(measure.keyChange && !isFirstInScore);
 
             // Proportional elastic flex weight based on each measure's true note + lyric width!
             const flexWeight = Math.max(48, mMetrics.minWidth);
+            const cellInteractive = !readOnly || Boolean(onPressMeasureInReadOnly);
 
             return (
               <Pressable
                 key={mIdx}
-                disabled={readOnly}
-                onPress={() => onSelectMeasure?.(mIdx)}
+                disabled={!cellInteractive}
+                onPress={() => {
+                  if (readOnly) {
+                    onPressMeasureInReadOnly?.(mIdx);
+                  } else {
+                    onSelectMeasure?.(mIdx);
+                  }
+                }}
                 style={[
                   styles.systemCell,
                   { flex: flexWeight },
+                  isInLoop && styles.systemCellLoop,
                   isActive && styles.systemCellActive,
+                  isPlayingMeasure && {
+                    borderColor: sheetPalette.chord,
+                  },
                 ]}
               >
                 <Staff
@@ -288,6 +328,7 @@ export const ScoreSheet = React.memo(function ScoreSheet({
                   keySignature={derived.effectiveKey}
                   verseCount={score.verseCount}
                   selectedEntry={isActive ? selectedEntry : null}
+                  playingEntry={isPlayingMeasure ? playingPosition.entryIndex : null}
                   activeVerse={activeVerse}
                   musicFont={musicFont}
                   stepPx={packed.stepPx}
@@ -330,7 +371,13 @@ export const ScoreSheet = React.memo(function ScoreSheet({
                   }
                   onSelect={readOnly ? undefined : entryIdx => onSelectEntry?.(mIdx, entryIdx)}
                   onSelectChord={readOnly ? undefined : entryIdx => onSelectChord?.(mIdx, entryIdx)}
-                  onPressMeasure={readOnly ? undefined : () => onSelectMeasure?.(mIdx)}
+                  onPressMeasure={
+                    readOnly
+                      ? onPressMeasureInReadOnly
+                        ? () => onPressMeasureInReadOnly(mIdx)
+                        : undefined
+                      : () => onSelectMeasure?.(mIdx)
+                  }
                 />
               </Pressable>
             );
@@ -392,6 +439,10 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: 1.5,
     borderColor: 'transparent',
+  },
+  systemCellLoop: {
+    borderColor: '#d9a441',
+    backgroundColor: 'rgba(232, 185, 76, 0.10)',
   },
   systemCellActive: {
     borderColor: '#74a38f',

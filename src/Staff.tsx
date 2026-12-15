@@ -145,6 +145,7 @@ export type StaffProps = {
   keySignature: KeySignature;
   verseCount: number;
   selectedEntry: number | null;
+  playingEntry?: number | null;
   activeVerse?: number;
   musicFont?: MusicFontId;
   stepPx?: number;
@@ -187,6 +188,7 @@ export const Staff = memo(function Staff({
   keySignature,
   verseCount,
   selectedEntry,
+  playingEntry = null,
   activeVerse,
   musicFont = 'Bravura',
   stepPx = 6,
@@ -762,6 +764,29 @@ export const Staff = memo(function Staff({
                     fill={palette.accentSoft}
                     fillOpacity={0.85}
                   />
+                )}
+
+                {idx === playingEntry && (
+                  <G>
+                    <Rect
+                      x={x - rx - 6}
+                      y={staffTop - 18}
+                      width={(rx + 6) * 2}
+                      height={staffHeight + 36}
+                      rx={7}
+                      fill={sp.chord}
+                      fillOpacity={0.22}
+                    />
+                    <Circle
+                      cx={x}
+                      cy={y}
+                      r={rx + Math.max(4.5, 5.5 * scaleRatio)}
+                      fill={sp.chord}
+                      fillOpacity={0.24}
+                      stroke={sp.chord}
+                      strokeWidth={1.6}
+                    />
+                  </G>
                 )}
 
                 {entry.pitch === null ? (

@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { StaffScale } from '../music/layout';
+import type { ChordDensity, ChordStyle, PlaybackInstrument } from '../music/types';
 
 const DISPLAY_SETTINGS_KEY = 'hymnsheet:display:v1';
 
@@ -13,6 +14,12 @@ export type DisplaySettings = {
   fitToWidth: boolean;
   showChords: boolean;
   showLyrics: boolean;
+  chordStyle: ChordStyle;
+  chordDensity: ChordDensity;
+  playbackInstrument: PlaybackInstrument;
+  playbackChords: boolean;
+  playbackMetronome: boolean;
+  playbackTapAudition: boolean;
 };
 
 export const DEFAULT_DISPLAY_SETTINGS: DisplaySettings = {
@@ -22,6 +29,12 @@ export const DEFAULT_DISPLAY_SETTINGS: DisplaySettings = {
   fitToWidth: true,
   showChords: true,
   showLyrics: true,
+  chordStyle: 'expressive',
+  chordDensity: 'auto',
+  playbackInstrument: 'piano',
+  playbackChords: true,
+  playbackMetronome: false,
+  playbackTapAudition: true,
 };
 
 export const MEASURES_PER_ROW_OPTIONS: readonly {
@@ -92,6 +105,21 @@ export async function loadDisplaySettings(): Promise<DisplaySettings> {
       sc === 'pdf' || sc === 'compact' || sc === 'normal' || sc === 'large'
         ? sc
         : DEFAULT_DISPLAY_SETTINGS.staffScale;
+    const cs = parsed.chordStyle;
+    const validChordStyle: ChordStyle =
+      cs === 'basic' || cs === 'expressive' || cs === 'rich'
+        ? cs
+        : DEFAULT_DISPLAY_SETTINGS.chordStyle;
+    const cd = parsed.chordDensity;
+    const validChordDensity: ChordDensity =
+      cd === 'auto' || cd === '1-per-bar' || cd === '2-per-bar'
+        ? cd
+        : DEFAULT_DISPLAY_SETTINGS.chordDensity;
+    const pi = parsed.playbackInstrument;
+    const validInstrument: PlaybackInstrument =
+      pi === 'piano' || pi === 'organ' || pi === 'guitar'
+        ? pi
+        : DEFAULT_DISPLAY_SETTINGS.playbackInstrument;
     return {
       measuresPerRow: validMpr,
       musicFont: validFont,
@@ -108,6 +136,21 @@ export async function loadDisplaySettings(): Promise<DisplaySettings> {
         typeof parsed.showLyrics === 'boolean'
           ? parsed.showLyrics
           : DEFAULT_DISPLAY_SETTINGS.showLyrics,
+      chordStyle: validChordStyle,
+      chordDensity: validChordDensity,
+      playbackInstrument: validInstrument,
+      playbackChords:
+        typeof parsed.playbackChords === 'boolean'
+          ? parsed.playbackChords
+          : DEFAULT_DISPLAY_SETTINGS.playbackChords,
+      playbackMetronome:
+        typeof parsed.playbackMetronome === 'boolean'
+          ? parsed.playbackMetronome
+          : DEFAULT_DISPLAY_SETTINGS.playbackMetronome,
+      playbackTapAudition:
+        typeof parsed.playbackTapAudition === 'boolean'
+          ? parsed.playbackTapAudition
+          : DEFAULT_DISPLAY_SETTINGS.playbackTapAudition,
     };
   } catch {
     return DEFAULT_DISPLAY_SETTINGS;
