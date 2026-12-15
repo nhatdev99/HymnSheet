@@ -21,7 +21,7 @@ import {
   DisplaySettings,
 } from '../services/displaySettings';
 import { LyricExtenderInfo, MeasureHairpinSegment, Staff } from '../Staff';
-import { fonts, palette } from '../theme';
+import { fonts, palette, SHEET_THEMES, SheetPalette } from '../theme';
 
 export type SheetViewMode = 'system' | 'focus';
 
@@ -32,6 +32,7 @@ type Props = {
   selectedEntry: number | null;
   activeVerse?: number;
   displaySettings?: DisplaySettings;
+  sheetPalette?: SheetPalette;
   readOnly?: boolean;
   onSelectMeasure?: (measureIndex: number) => void;
   onSelectEntry?: (measureIndex: number, entryIndex: number) => void;
@@ -88,6 +89,7 @@ export function ScoreSheet({
   selectedEntry,
   activeVerse,
   displaySettings = DEFAULT_DISPLAY_SETTINGS,
+  sheetPalette = SHEET_THEMES.light,
   readOnly = false,
   onSelectMeasure,
   onSelectEntry,
@@ -235,7 +237,13 @@ export function ScoreSheet({
   const content = (
     <View style={[styles.sheetContainer, rowWidth ? { width: rowWidth } : undefined]}>
       {packed.rows.map((row, rowIdx) => (
-        <View key={rowIdx} style={styles.systemRow}>
+        <View
+          key={rowIdx}
+          style={[
+            styles.systemRow,
+            { backgroundColor: sheetPalette.rowBg, borderColor: sheetPalette.rowBorder },
+          ]}
+        >
           {row.measureIndices.map((mIdx, colIdx) => {
             const measure = score.measures[mIdx];
             const mMetrics = row.metrics[colIdx];
@@ -297,6 +305,7 @@ export function ScoreSheet({
                   lyricExtenders={derived.lyricExtenders}
                   compact
                   dense={dense}
+                  sheetPalette={sheetPalette}
                   onAdd={
                     readOnly
                       ? undefined

@@ -24,8 +24,10 @@ import { ExportModal } from './components/ExportModal';
 import { FixedFunctionBar, InspectorTab } from './components/FixedFunctionBar';
 import { LyricsPanel } from './components/LyricsPanel';
 import { NoteInspector } from './components/NoteInspector';
+import { PerformanceScreen } from './components/PerformanceScreen';
 import { ScanScreen } from './components/ScanScreen';
 import { ScoreSheet, SheetViewMode } from './components/ScoreSheet';
+import { SetlistManager } from './components/SetlistManager';
 import { SettingsModal } from './components/SettingsModal';
 import { SymbolPanel } from './components/SymbolPanel';
 import { TransposeBar } from './components/TransposeBar';
@@ -52,18 +54,27 @@ import {
   resolveMeasuresPerRow,
   saveDisplaySettings,
 } from './services/displaySettings';
+import {
+  loadSetlists,
+  resolveSetlistScores,
+  saveSetlists,
+  Setlist,
+} from './services/performanceStorage';
 import { styles } from './styles';
 import { palette } from './theme';
 
 const STORAGE_KEY = 'hymnsheet:scores:v1';
 
+type PerformanceSession = {
+  scoreIds: string[];
+  initialIndex: number;
+  title?: string;
+};
+
 export default function App() {
   return (
     <SafeAreaProvider>
-      <SafeAreaView style={styles.safe}>
-        <StatusBar barStyle="dark-content" />
-        <Workspace />
-      </SafeAreaView>
+      <Workspace />
     </SafeAreaProvider>
   );
 }
@@ -82,6 +93,7 @@ function Workspace() {
   });
 
   const [scores, setScores] = useState<Score[] | null>(null);
+  const [setlists, setSetlists] = useState<Setlist[]>([]);
   const [loadError, setLoadError] = useState(false);
   const [readAttempt, setReadAttempt] = useState(0);
   const [writeAttempt, setWriteAttempt] = useState(0);
@@ -94,12 +106,19 @@ function Workspace() {
   const [scanOpen, setScanOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [exportTarget, setExportTarget] = useState<Score | null>(null);
+  const [performanceSession, setPerformanceSession] = useState<PerformanceSession | null>(null);
 
   const score = scores?.find(item => item.id === activeId);
 
   useEffect(() => {
     loadDisplaySettings().then(setDisplaySettings);
+    loadSetlists().then(setSetlists);
   }, []);
+
+  function handleChangeSetlists(next: Setlist[]) {
+    setSetlists(next);
+    saveSetlists(next).catch(() => {});
+  }
 
   function handleChangeDisplaySettings(next: DisplaySettings) {
     setDisplaySettings(next);
@@ -184,171 +203,241 @@ function Workspace() {
     if (activeId === id) setActiveId(null);
   }
 
+  function openPerformanceForScore(targetId: string) {
+    if (!scores || scores.length === 0) return;
+    const ids = scores.map(item => item.id);
+    const idx = Math.max(0, ids.indexOf(targetId));
+    setPerformanceSession({
+      scoreIds: ids,
+      initialIndex: idx,
+      title: 'Thư viện',
+    });
+  }
+
+  function openPerformanceForSetlist(setlist: Setlist) {
+    if (!scores) return;
+    const resolved = resolveSetlistScores(scores, setlist.scoreIds);
+    if (resolved.length === 0) return;
+    setPerformanceSession({
+      scoreIds: resolved.map(item => item.id),
+      initialIndex: 0,
+      title: setlist.name,
+    });
+  }
+
+  if (performanceSession && scores) {
+    const queue = resolveSetlistScores(scores, performanceSession.scoreIds);
+    return (
+      <PerformanceScreen
+        queue={queue}
+        initialIndex={performanceSession.initialIndex}
+        queueTitle={performanceSession.title}
+        displaySettings={displaySettings}
+        onChangeDisplaySettings={handleChangeDisplaySettings}
+        onSaveTransposedScore={updateScore}
+        onEditScore={scoreId => {
+          setActiveId(scoreId);
+          setPerformanceSession(null);
+        }}
+        onClose={() => setPerformanceSession(null)}
+      />
+    );
+  }
+
   if (scanOpen) {
     return (
-      <View style={styles.workspace}>
-        <ScanScreen
-          canAppendToActive={Boolean(score)}
-          displaySettings={displaySettings}
-          onCreateNew={importNewScore}
-          onAppendMeasures={appendScannedMeasures}
-          onClose={() => setScanOpen(false)}
-        />
-      </View>
+      <SafeAreaView style={styles.safe}>
+        <StatusBar barStyle="dark-content" />
+        <View style={styles.workspace}>
+          <ScanScreen
+            canAppendToActive={Boolean(score)}
+            displaySettings={displaySettings}
+            onCreateNew={importNewScore}
+            onAppendMeasures={appendScannedMeasures}
+            onClose={() => setScanOpen(false)}
+          />
+        </View>
+      </SafeAreaView>
     );
   }
 
   return (
-    <View style={styles.workspace}>
-      {/* Fixed Top Navigation Header */}
-      <View style={styles.fixedHeader} testID="fixed-header">
-        <View style={styles.headerInner}>
-          <View style={styles.identity}>
-            {score ? (
+    <SafeAreaView style={styles.safe}>
+      <StatusBar barStyle="dark-content" />
+      <View style={styles.workspace}>
+        {/* Fixed Top Navigation Header */}
+        <View style={styles.fixedHeader} testID="fixed-header">
+          <View style={styles.headerInner}>
+            <View style={styles.identity}>
+              {score ? (
+                <Button
+                  label="‹ Thư viện"
+                  tone="ghost"
+                  compact
+                  onPress={() => setActiveId(null)}
+                />
+              ) : (
+                <>
+                  <BrandLogo size={36} variant="dark" animateOnMount />
+                  <Text style={styles.brand}>HymnSheet</Text>
+                </>
+              )}
+
+              {score && !compactHeader && (
+                <>
+                  <BrandLogo size={34} variant="dark" />
+                  <Text style={styles.brand}>HymnSheet</Text>
+                </>
+              )}
+
+              {scores && (score || saveStatus === 'Lưu thất bại') && (
+                <View style={styles.savePill}>
+                  <View
+                    style={[
+                      styles.statusDot,
+                      saveStatus === 'Đang lưu…' && styles.statusPending,
+                      saveStatus === 'Lưu thất bại' && styles.statusError,
+                    ]}
+                  />
+                  {(!compactHeader || saveStatus !== 'Đã lưu') && (
+                    <Text accessibilityLiveRegion="polite" style={styles.savePillText}>
+                      {saveStatus}
+                    </Text>
+                  )}
+                  {saveStatus === 'Lưu thất bại' && (
+                    <Button
+                      label="Thử lại"
+                      compact
+                      onPress={() => setWriteAttempt(attempt => attempt + 1)}
+                    />
+                  )}
+                </View>
+              )}
+            </View>
+
+            <View style={styles.headerActions}>
+              {score && (
+                <Button
+                  label="Trình diễn"
+                  tone="primary"
+                  compact
+                  onPress={() => openPerformanceForScore(score.id)}
+                />
+              )}
+              {score && (
+                <Button
+                  label="Xuất"
+                  compact
+                  onPress={() => setExportTarget(score)}
+                />
+              )}
+              {(!score || !compactHeader) && (
+                <Button
+                  label={compactHeader ? 'Quét' : 'Quét bản nhạc'}
+                  compact
+                  onPress={() => setScanOpen(true)}
+                />
+              )}
               <Button
-                label={compactHeader ? '‹ Thư viện' : '‹ Thư viện'}
+                label="Cài đặt"
                 tone="ghost"
                 compact
-                onPress={() => setActiveId(null)}
+                onPress={() => setSettingsOpen(true)}
               />
-            ) : (
-              <>
-                <BrandLogo size={36} variant="dark" animateOnMount />
-                <Text style={styles.brand}>HymnSheet</Text>
-              </>
-            )}
-
-            {score && !compactHeader && (
-              <>
-                <BrandLogo size={34} variant="dark" />
-                <Text style={styles.brand}>HymnSheet</Text>
-              </>
-            )}
-
-            {scores && (score || saveStatus === 'Lưu thất bại') && (
-              <View style={styles.savePill}>
-                <View
-                  style={[
-                    styles.statusDot,
-                    saveStatus === 'Đang lưu…' && styles.statusPending,
-                    saveStatus === 'Lưu thất bại' && styles.statusError,
-                  ]}
-                />
-                <Text accessibilityLiveRegion="polite" style={styles.savePillText}>
-                  {saveStatus}
-                </Text>
-                {saveStatus === 'Lưu thất bại' && (
-                  <Button
-                    label="Thử lại"
-                    compact
-                    onPress={() => setWriteAttempt(attempt => attempt + 1)}
-                  />
-                )}
-              </View>
-            )}
+            </View>
           </View>
+        </View>
 
-          <View style={styles.headerActions}>
-            {score && (
-              <Button
-                label="Xuất"
-                tone="primary"
-                compact
-                onPress={() => setExportTarget(score)}
+        {/* Main Content Area */}
+        {fontError || loadError ? (
+          <View style={styles.centerState}>
+            <View style={styles.card}>
+              <Text style={styles.message}>
+                {fontError
+                  ? 'Không tải được phông ký hiệu âm nhạc.'
+                  : 'Không đọc được thư viện trên thiết bị.'}
+              </Text>
+              {loadError && (
+                <Button label="Thử đọc lại" onPress={() => setReadAttempt(attempt => attempt + 1)} />
+              )}
+            </View>
+          </View>
+        ) : !fontReady || scores === null ? (
+          <View style={styles.centerState}>
+            <ActivityIndicator color={palette.accent} accessibilityLabel="Đang tải thư viện" />
+          </View>
+        ) : score ? (
+          <Editor
+            key={score.id}
+            score={score}
+            displaySettings={displaySettings}
+            onChange={updateScore}
+            onOpenScan={() => setScanOpen(true)}
+            onOpenDisplaySettings={() => setSettingsOpen(true)}
+          />
+        ) : (
+          <ScrollView
+            style={styles.mainScroll}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={styles.scrollContent}
+          >
+            <View style={styles.page}>
+              <Library
+                scores={scores}
+                setlists={setlists}
+                onChangeSetlists={handleChangeSetlists}
+                onAdd={addScore}
+                onScan={() => setScanOpen(true)}
+                onOpen={setActiveId}
+                onPerformScore={openPerformanceForScore}
+                onPerformSetlist={openPerformanceForSetlist}
+                onExport={setExportTarget}
+                onDuplicate={cloneScore}
+                onDelete={deleteScore}
               />
-            )}
-            <Button
-              label={compactHeader ? 'Quét' : 'Quét bản nhạc'}
-              compact
-              onPress={() => setScanOpen(true)}
-            />
-            <Button
-              label="Cài đặt"
-              tone="ghost"
-              compact
-              onPress={() => setSettingsOpen(true)}
-            />
-          </View>
-        </View>
-      </View>
+            </View>
+          </ScrollView>
+        )}
 
-      {/* Main Content Area */}
-      {fontError || loadError ? (
-        <View style={styles.centerState}>
-          <View style={styles.card}>
-            <Text style={styles.message}>
-              {fontError
-                ? 'Không tải được phông ký hiệu âm nhạc.'
-                : 'Không đọc được thư viện trên thiết bị.'}
-            </Text>
-            {loadError && (
-              <Button label="Thử đọc lại" onPress={() => setReadAttempt(attempt => attempt + 1)} />
-            )}
-          </View>
-        </View>
-      ) : !fontReady || scores === null ? (
-        <View style={styles.centerState}>
-          <ActivityIndicator color={palette.accent} accessibilityLabel="Đang tải thư viện" />
-        </View>
-      ) : score ? (
-        <Editor
-          key={score.id}
-          score={score}
+        <SettingsModal
+          visible={settingsOpen}
           displaySettings={displaySettings}
-          onChange={updateScore}
-          onOpenScan={() => setScanOpen(true)}
-          onOpenDisplaySettings={() => setSettingsOpen(true)}
+          onChangeDisplaySettings={handleChangeDisplaySettings}
+          onClose={() => setSettingsOpen(false)}
         />
-      ) : (
-        <ScrollView
-          style={styles.mainScroll}
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={styles.scrollContent}
-        >
-          <View style={styles.page}>
-            <Library
-              scores={scores}
-              onAdd={addScore}
-              onScan={() => setScanOpen(true)}
-              onOpen={setActiveId}
-              onExport={setExportTarget}
-              onDuplicate={cloneScore}
-              onDelete={deleteScore}
-            />
-          </View>
-        </ScrollView>
-      )}
 
-      <SettingsModal
-        visible={settingsOpen}
-        displaySettings={displaySettings}
-        onChangeDisplaySettings={handleChangeDisplaySettings}
-        onClose={() => setSettingsOpen(false)}
-      />
-
-      <ExportModal
-        visible={Boolean(exportTarget)}
-        score={exportTarget}
-        displaySettings={displaySettings}
-        onClose={() => setExportTarget(null)}
-      />
-    </View>
+        <ExportModal
+          visible={Boolean(exportTarget)}
+          score={exportTarget}
+          displaySettings={displaySettings}
+          onClose={() => setExportTarget(null)}
+        />
+      </View>
+    </SafeAreaView>
   );
 }
 
 function Library({
   scores,
+  setlists,
+  onChangeSetlists,
   onAdd,
   onScan,
   onOpen,
+  onPerformScore,
+  onPerformSetlist,
   onExport,
   onDuplicate,
   onDelete,
 }: {
   scores: Score[];
+  setlists: Setlist[];
+  onChangeSetlists: (next: Setlist[]) => void;
   onAdd: () => void;
   onScan: () => void;
   onOpen: (id: string) => void;
+  onPerformScore: (id: string) => void;
+  onPerformSetlist: (setlist: Setlist) => void;
   onExport: (score: Score) => void;
   onDuplicate: (score: Score) => void;
   onDelete: (id: string) => void;
@@ -382,7 +471,7 @@ function Library({
           </Text>
           <Text style={styles.heroDescription}>
             Soạn bản nhạc thủ công, viết nhiều lời dưới khuông, gợi ý hợp âm phía trên, đổi giọng
-            lên xuống, quét ảnh hay tệp .pdf và xuất bản in khổ A4.
+            lên xuống, quét ảnh hay tệp .pdf và trình diễn toàn màn hình trên giá nhạc.
           </Text>
           <View style={styles.heroActions}>
             <Button label="+ Tạo bản nhạc" onPress={onAdd} tone="gold" />
@@ -390,6 +479,13 @@ function Library({
           </View>
         </View>
       </View>
+
+      <SetlistManager
+        scores={scores}
+        setlists={setlists}
+        onChangeSetlists={onChangeSetlists}
+        onStartSetlist={onPerformSetlist}
+      />
 
       <View style={styles.library}>
         <View style={styles.panelHeader}>
@@ -428,6 +524,12 @@ function Library({
                   </View>
                 </Pressable>
                 <View style={styles.libraryItemActions}>
+                  <Button
+                    label="Trình diễn"
+                    tone="primary"
+                    compact
+                    onPress={() => onPerformScore(item.id)}
+                  />
                   <Button label="Xuất" tone="ghost" compact onPress={() => onExport(item)} />
                   <Button label="Nhân bản" tone="ghost" compact onPress={() => onDuplicate(item)} />
                   <Button label="Xóa" tone="ghost" danger compact onPress={() => onDelete(item.id)} />

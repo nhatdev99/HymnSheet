@@ -3,7 +3,7 @@
     "name": "HymnSheet",
     "slug": "hymnsheet",
     "version": "0.4.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "userInterfaceStyle": "light",
     "icon": "./assets/icon.png",
     "splash": {

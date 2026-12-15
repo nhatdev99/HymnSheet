@@ -162,8 +162,8 @@ export const styles = StyleSheet.create({
   },
   libraryItem: {
     width: '100%',
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: 'column',
+    alignItems: 'stretch',
     gap: 10,
     padding: 12,
     backgroundColor: p.paper,
@@ -173,15 +173,19 @@ export const styles = StyleSheet.create({
   },
   libraryItemWide: { width: '48.9%' },
   libraryMainPress: {
-    flex: 1,
+    width: '100%',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
   },
   libraryItemActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 4,
+    gap: 6,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#edf2eb',
   },
   libraryIcon: {
     borderRadius: 11,

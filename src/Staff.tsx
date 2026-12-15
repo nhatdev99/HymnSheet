@@ -35,7 +35,7 @@ import {
   VoltaEnding,
 } from './score';
 import { MusicFontId } from './services/displaySettings';
-import { fonts, palette } from './theme';
+import { fonts, palette, SHEET_THEMES, SheetPalette } from './theme';
 
 function accidentalGlyph(alter: -1 | 0 | 1): string {
   if (alter === 1) return '\uE262';
@@ -174,6 +174,7 @@ export type StaffProps = {
   lyricExtenders?: Record<number, LyricExtenderInfo>;
   compact?: boolean;
   dense?: boolean;
+  sheetPalette?: SheetPalette;
   onAdd?: (pitch: Pitch) => void;
   onSelect?: (index: number) => void;
   onSelectChord?: (index: number) => void;
@@ -214,11 +215,13 @@ export function Staff({
   hairpinSegments = [],
   lyricExtenders,
   dense = false,
+  sheetPalette = SHEET_THEMES.light,
   onAdd,
   onSelect,
   onSelectChord,
   onPressMeasure,
 }: StaffProps) {
+  const sp = sheetPalette;
   const [width, setWidth] = useState(0);
   const pressY = useRef<number | undefined>(undefined);
 
@@ -390,24 +393,26 @@ export function Staff({
       {(measureNumber !== undefined || sectionLabel || keyChangeLabel || expressionText) && (
         <View pointerEvents="none" style={styles.topMetaRow}>
           {measureNumber !== undefined && (
-            <Text style={styles.measureNum}>
+            <Text style={[styles.measureNum, { color: sp.muted }]}>
               {isPickup ? 'Lấy đà' : String(measureNumber)}
             </Text>
           )}
           {sectionLabel ? (
-            <View style={styles.sectionBadge}>
-              <Text numberOfLines={1} style={styles.sectionBadgeText}>{sectionLabel}</Text>
+            <View style={[styles.sectionBadge, { backgroundColor: sp.sectionBg }]}>
+              <Text numberOfLines={1} style={[styles.sectionBadgeText, { color: sp.sectionText }]}>
+                {sectionLabel}
+              </Text>
             </View>
           ) : null}
           {keyChangeLabel ? (
-            <View style={styles.keyChangeBadge}>
-              <Text numberOfLines={1} style={styles.keyChangeText}>
+            <View style={[styles.keyChangeBadge, { backgroundColor: sp.keyBadgeBg }]}>
+              <Text numberOfLines={1} style={[styles.keyChangeText, { color: sp.keyBadgeText }]}>
                 → {keyChangeLabel}
               </Text>
             </View>
           ) : null}
           {expressionText ? (
-            <Text numberOfLines={1} style={styles.expressionText}>
+            <Text numberOfLines={1} style={[styles.expressionText, { color: sp.ink }]}>
               {expressionText}
             </Text>
           ) : null}
@@ -420,7 +425,14 @@ export function Staff({
           pointerEvents="none"
           style={[styles.navBadge, navDisplay.alignLeft ? styles.navLeft : styles.navRight]}
         >
-          <Text numberOfLines={1} style={[styles.navText, dense && styles.navTextDense]}>
+          <Text
+            numberOfLines={1}
+            style={[
+              styles.navText,
+              dense && styles.navTextDense,
+              { color: sp.ink, backgroundColor: sp.navBg },
+            ]}
+          >
             {navDisplay.text}
           </Text>
         </View>
@@ -429,10 +441,10 @@ export function Staff({
       {/* Volta ending bracket (1. / 2. / 1,2.) */}
       {ending && (
         <View pointerEvents="none" style={styles.voltaWrap}>
-          <View style={styles.voltaLeftHook} />
-          <View style={styles.voltaTopLine} />
-          {ending === '1' && <View style={styles.voltaRightHook} />}
-          <Text style={styles.voltaLabel}>{ending}.</Text>
+          <View style={[styles.voltaLeftHook, { backgroundColor: sp.ink }]} />
+          <View style={[styles.voltaTopLine, { backgroundColor: sp.ink }]} />
+          {ending === '1' && <View style={[styles.voltaRightHook, { backgroundColor: sp.ink }]} />}
+          <Text style={[styles.voltaLabel, { color: sp.ink }]}>{ending}.</Text>
         </View>
       )}
 
@@ -454,7 +466,7 @@ export function Staff({
                 y1={ly}
                 x2={width}
                 y2={ly}
-                stroke="#657973"
+                stroke={sp.staffLine}
                 strokeWidth={1}
               />
             );
@@ -463,50 +475,50 @@ export function Staff({
           {/* 2. Left repeat barline (|:) */}
           {hasLeftRepeat && (
             <G>
-              <Rect x={0} y={staffTop} width={3} height={staffHeight} fill={palette.ink} />
-              <Line x1={5.5} y1={staffTop} x2={5.5} y2={barBot} stroke="#657973" strokeWidth={1.1} />
-              <Circle cx={10} cy={staffTop + 3 * stepPx} r={1.8} fill={palette.ink} />
-              <Circle cx={10} cy={staffTop + 5 * stepPx} r={1.8} fill={palette.ink} />
+              <Rect x={0} y={staffTop} width={3} height={staffHeight} fill={sp.ink} />
+              <Line x1={5.5} y1={staffTop} x2={5.5} y2={barBot} stroke={sp.staffLine} strokeWidth={1.1} />
+              <Circle cx={10} cy={staffTop + 3 * stepPx} r={1.8} fill={sp.ink} />
+              <Circle cx={10} cy={staffTop + 5 * stepPx} r={1.8} fill={sp.ink} />
             </G>
           )}
 
           {/* 3. Right barline */}
           {effectiveBarlineEnd === 'single' && (
-            <Line x1={width - 0.6} y1={staffTop} x2={width - 0.6} y2={barBot} stroke="#657973" strokeWidth={1.1} />
+            <Line x1={width - 0.6} y1={staffTop} x2={width - 0.6} y2={barBot} stroke={sp.staffLine} strokeWidth={1.1} />
           )}
           {effectiveBarlineEnd === 'double' && (
             <G>
-              <Line x1={width - 4.5} y1={staffTop} x2={width - 4.5} y2={barBot} stroke="#657973" strokeWidth={1.1} />
-              <Line x1={width - 0.6} y1={staffTop} x2={width - 0.6} y2={barBot} stroke="#657973" strokeWidth={1.1} />
+              <Line x1={width - 4.5} y1={staffTop} x2={width - 4.5} y2={barBot} stroke={sp.staffLine} strokeWidth={1.1} />
+              <Line x1={width - 0.6} y1={staffTop} x2={width - 0.6} y2={barBot} stroke={sp.staffLine} strokeWidth={1.1} />
             </G>
           )}
           {effectiveBarlineEnd === 'final' && (
             <G>
-              <Line x1={width - 5.5} y1={staffTop} x2={width - 5.5} y2={barBot} stroke={palette.ink} strokeWidth={1.1} />
-              <Rect x={width - 3} y={staffTop} width={3} height={staffHeight} fill={palette.ink} />
+              <Line x1={width - 5.5} y1={staffTop} x2={width - 5.5} y2={barBot} stroke={sp.ink} strokeWidth={1.1} />
+              <Rect x={width - 3} y={staffTop} width={3} height={staffHeight} fill={sp.ink} />
             </G>
           )}
           {effectiveBarlineEnd === 'repeat-end' && (
             <G>
-              <Circle cx={width - 10.5} cy={staffTop + 3 * stepPx} r={1.8} fill={palette.ink} />
-              <Circle cx={width - 10.5} cy={staffTop + 5 * stepPx} r={1.8} fill={palette.ink} />
-              <Line x1={width - 5.5} y1={staffTop} x2={width - 5.5} y2={barBot} stroke={palette.ink} strokeWidth={1.1} />
-              <Rect x={width - 3} y={staffTop} width={3} height={staffHeight} fill={palette.ink} />
+              <Circle cx={width - 10.5} cy={staffTop + 3 * stepPx} r={1.8} fill={sp.ink} />
+              <Circle cx={width - 10.5} cy={staffTop + 5 * stepPx} r={1.8} fill={sp.ink} />
+              <Line x1={width - 5.5} y1={staffTop} x2={width - 5.5} y2={barBot} stroke={sp.ink} strokeWidth={1.1} />
+              <Rect x={width - 3} y={staffTop} width={3} height={staffHeight} fill={sp.ink} />
             </G>
           )}
           {effectiveBarlineEnd === 'repeat-start' && (
             <G>
-              <Rect x={width - 6} y={staffTop} width={3} height={staffHeight} fill={palette.ink} />
-              <Line x1={width - 1} y1={staffTop} x2={width - 1} y2={barBot} stroke="#657973" strokeWidth={1.1} />
+              <Rect x={width - 6} y={staffTop} width={3} height={staffHeight} fill={sp.ink} />
+              <Line x1={width - 1} y1={staffTop} x2={width - 1} y2={barBot} stroke={sp.staffLine} strokeWidth={1.1} />
             </G>
           )}
           {effectiveBarlineEnd === 'repeat-both' && (
             <G>
-              <Circle cx={width - 14} cy={staffTop + 3 * stepPx} r={1.8} fill={palette.ink} />
-              <Circle cx={width - 14} cy={staffTop + 5 * stepPx} r={1.8} fill={palette.ink} />
-              <Line x1={width - 9} y1={staffTop} x2={width - 9} y2={barBot} stroke={palette.ink} strokeWidth={1.1} />
-              <Rect x={width - 6.5} y={staffTop} width={3} height={staffHeight} fill={palette.ink} />
-              <Line x1={width - 1.5} y1={staffTop} x2={width - 1.5} y2={barBot} stroke={palette.ink} strokeWidth={1.1} />
+              <Circle cx={width - 14} cy={staffTop + 3 * stepPx} r={1.8} fill={sp.ink} />
+              <Circle cx={width - 14} cy={staffTop + 5 * stepPx} r={1.8} fill={sp.ink} />
+              <Line x1={width - 9} y1={staffTop} x2={width - 9} y2={barBot} stroke={sp.ink} strokeWidth={1.1} />
+              <Rect x={width - 6.5} y={staffTop} width={3} height={staffHeight} fill={sp.ink} />
+              <Line x1={width - 1.5} y1={staffTop} x2={width - 1.5} y2={barBot} stroke={sp.ink} strokeWidth={1.1} />
             </G>
           )}
 
@@ -517,7 +529,7 @@ export function Staff({
               y={staffTop + 6 * stepPx}
               fontFamily={musicFont}
               fontSize={smuflStaffSize}
-              fill={palette.ink}
+              fill={sp.ink}
             >
               {'\uE050'}
             </SvgText>
@@ -534,7 +546,7 @@ export function Staff({
                   y={pitchY(step)}
                   fontFamily={musicFont}
                   fontSize={keyAccFontSize}
-                  fill={palette.ink}
+                  fill={sp.ink}
                 >
                   {fifths > 0 ? '\uE262' : '\uE260'}
                 </SvgText>
@@ -548,7 +560,7 @@ export function Staff({
                 y={staffTop + 2 * stepPx}
                 fontFamily={musicFont}
                 fontSize={timeSigSize}
-                fill={palette.ink}
+                fill={sp.ink}
                 textAnchor="middle"
               >
                 {timeSigGlyph(meterTop)}
@@ -558,7 +570,7 @@ export function Staff({
                 y={staffTop + 6 * stepPx}
                 fontFamily={musicFont}
                 fontSize={timeSigSize}
-                fill={palette.ink}
+                fill={sp.ink}
                 textAnchor="middle"
               >
                 {timeSigGlyph(meterBottom)}
@@ -572,7 +584,7 @@ export function Staff({
               y={18}
               fontFamily={musicFont}
               fontSize={Math.round(4.4 * stepPx)}
-              fill={palette.ink}
+              fill={sp.ink}
             >
               {navDisplay.text}
             </SvgText>
@@ -599,7 +611,7 @@ export function Staff({
                       y1={info.noteY}
                       x2={info.stemX}
                       y2={info.beamY}
-                      stroke={palette.ink}
+                      stroke={sp.ink}
                       strokeWidth={stemStroke}
                     />
                   );
@@ -609,7 +621,7 @@ export function Staff({
                   y1={firstInfo.beamY}
                   x2={lastInfo.stemX + 0.5}
                   y2={lastInfo.beamY}
-                  stroke={palette.ink}
+                  stroke={sp.ink}
                   strokeWidth={Math.max(2.8, 3.4 * scaleRatio)}
                   strokeLinecap="butt"
                 />
@@ -630,7 +642,7 @@ export function Staff({
                         y1={y1}
                         x2={x2}
                         y2={y2}
-                        stroke={palette.ink}
+                        stroke={sp.ink}
                         strokeWidth={Math.max(2.3, 2.8 * scaleRatio)}
                       />
                     );
@@ -642,7 +654,7 @@ export function Staff({
                       y1={fromInfo.beamY + beamOffset}
                       x2={toInfo.stemX + 0.4}
                       y2={toInfo.beamY + beamOffset}
-                      stroke={palette.ink}
+                      stroke={sp.ink}
                       strokeWidth={Math.max(2.3, 2.8 * scaleRatio)}
                     />
                   );
@@ -676,7 +688,7 @@ export function Staff({
                   fontSize={Math.max(9.5, Math.round(11 * scaleRatio))}
                   fontWeight="700"
                   fontStyle="italic"
-                  fill={palette.ink}
+                  fill={sp.ink}
                   textAnchor="middle"
                 >
                   3
@@ -696,17 +708,17 @@ export function Staff({
             const hookH = 4.5;
             return (
               <G key={`tup-b-${tIdx}`}>
-                <Line x1={x1} y1={bracketY + hookH} x2={x1} y2={bracketY} stroke={palette.ink} strokeWidth={1.1} />
-                <Line x1={x1} y1={bracketY} x2={Math.max(x1, midX - 6)} y2={bracketY} stroke={palette.ink} strokeWidth={1.1} />
-                <Line x1={Math.min(x2, midX + 6)} y1={bracketY} x2={x2} y2={bracketY} stroke={palette.ink} strokeWidth={1.1} />
-                <Line x1={x2} y1={bracketY} x2={x2} y2={bracketY + hookH} stroke={palette.ink} strokeWidth={1.1} />
+                <Line x1={x1} y1={bracketY + hookH} x2={x1} y2={bracketY} stroke={sp.ink} strokeWidth={1.1} />
+                <Line x1={x1} y1={bracketY} x2={Math.max(x1, midX - 6)} y2={bracketY} stroke={sp.ink} strokeWidth={1.1} />
+                <Line x1={Math.min(x2, midX + 6)} y1={bracketY} x2={x2} y2={bracketY} stroke={sp.ink} strokeWidth={1.1} />
+                <Line x1={x2} y1={bracketY} x2={x2} y2={bracketY + hookH} stroke={sp.ink} strokeWidth={1.1} />
                 <SvgText
                   x={midX}
                   y={bracketY + 3.5}
                   fontSize={Math.max(9.5, Math.round(11 * scaleRatio))}
                   fontWeight="700"
                   fontStyle="italic"
-                  fill={palette.ink}
+                  fill={sp.ink}
                   textAnchor="middle"
                 >
                   3
@@ -758,7 +770,7 @@ export function Staff({
                       y={y}
                       fontFamily={musicFont}
                       fontSize={restFontSize}
-                      fill={palette.ink}
+                      fill={sp.ink}
                       textAnchor="middle"
                     >
                       {durationMeta?.rest ?? ''}
@@ -768,7 +780,7 @@ export function Staff({
                         cx={x + Math.round(8.5 * scaleRatio)}
                         cy={y - stepPx * 0.45}
                         r={Math.max(1.8, 2.1 * scaleRatio)}
-                        fill={palette.ink}
+                        fill={sp.ink}
                       />
                     )}
                   </G>
@@ -784,7 +796,7 @@ export function Staff({
                           y1={ly}
                           x2={x + rx + 3.5}
                           y2={ly}
-                          stroke={palette.ink}
+                          stroke={sp.ink}
                           strokeWidth={1.15}
                         />
                       );
@@ -797,7 +809,7 @@ export function Staff({
                         y={y}
                         fontFamily={musicFont}
                         fontSize={accFontSize}
-                        fill={palette.ink}
+                        fill={sp.ink}
                         textAnchor="middle"
                       >
                         {accidentalGlyph(displayedAcc)}
@@ -812,7 +824,7 @@ export function Staff({
                           y1={y}
                           x2={stemX}
                           y2={stemY2}
-                          stroke={palette.ink}
+                          stroke={sp.ink}
                           strokeWidth={stemStroke}
                         />
                         {entry.duration <= 2 && (
@@ -822,7 +834,7 @@ export function Staff({
                                 <Path
                                   d={`M ${stemX} ${stemY2} C ${stemX + 7.5 * scaleRatio} ${stemY2 + 4 * scaleRatio} ${stemX + 8.5 * scaleRatio} ${stemY2 + 11 * scaleRatio} ${stemX + 3.8 * scaleRatio} ${stemY2 + 16 * scaleRatio}`}
                                   fill="none"
-                                  stroke={palette.ink}
+                                  stroke={sp.ink}
                                   strokeWidth={Math.max(1.7, 2.0 * scaleRatio)}
                                   strokeLinecap="round"
                                 />
@@ -830,7 +842,7 @@ export function Staff({
                                   <Path
                                     d={`M ${stemX} ${stemY2 + 5.5 * scaleRatio} C ${stemX + 7.5 * scaleRatio} ${stemY2 + 9.5 * scaleRatio} ${stemX + 8.5 * scaleRatio} ${stemY2 + 16.5 * scaleRatio} ${stemX + 3.8 * scaleRatio} ${stemY2 + 21.5 * scaleRatio}`}
                                     fill="none"
-                                    stroke={palette.ink}
+                                    stroke={sp.ink}
                                     strokeWidth={Math.max(1.7, 2.0 * scaleRatio)}
                                     strokeLinecap="round"
                                   />
@@ -841,7 +853,7 @@ export function Staff({
                                 <Path
                                   d={`M ${stemX} ${stemY2} C ${stemX + 7.5 * scaleRatio} ${stemY2 - 4 * scaleRatio} ${stemX + 8.5 * scaleRatio} ${stemY2 - 11 * scaleRatio} ${stemX + 3.8 * scaleRatio} ${stemY2 - 16 * scaleRatio}`}
                                   fill="none"
-                                  stroke={palette.ink}
+                                  stroke={sp.ink}
                                   strokeWidth={Math.max(1.7, 2.0 * scaleRatio)}
                                   strokeLinecap="round"
                                 />
@@ -849,7 +861,7 @@ export function Staff({
                                   <Path
                                     d={`M ${stemX} ${stemY2 - 5.5 * scaleRatio} C ${stemX + 7.5 * scaleRatio} ${stemY2 - 9.5 * scaleRatio} ${stemX + 8.5 * scaleRatio} ${stemY2 - 16.5 * scaleRatio} ${stemX + 3.8 * scaleRatio} ${stemY2 - 21.5 * scaleRatio}`}
                                     fill="none"
-                                    stroke={palette.ink}
+                                    stroke={sp.ink}
                                     strokeWidth={Math.max(1.7, 2.0 * scaleRatio)}
                                     strokeLinecap="round"
                                   />
@@ -868,8 +880,8 @@ export function Staff({
                         cy={y}
                         rx={rx * 1.18}
                         ry={ry * 1.02}
-                        fill={palette.paper}
-                        stroke={palette.ink}
+                        fill={sp.noteHollowFill}
+                        stroke={sp.ink}
                         strokeWidth={Math.max(1.7, 2.0 * scaleRatio)}
                       />
                     ) : entry.duration === 8 ? (
@@ -881,8 +893,8 @@ export function Staff({
                         rotation={-18}
                         originX={x}
                         originY={y}
-                        fill={palette.paper}
-                        stroke={palette.ink}
+                        fill={sp.noteHollowFill}
+                        stroke={sp.ink}
                         strokeWidth={Math.max(1.6, 1.85 * scaleRatio)}
                       />
                     ) : (
@@ -894,7 +906,7 @@ export function Staff({
                         rotation={-18}
                         originX={x}
                         originY={y}
-                        fill={palette.ink}
+                        fill={sp.ink}
                       />
                     )}
 
@@ -904,7 +916,7 @@ export function Staff({
                         cx={x + rx + Math.max(3.2, 3.8 * scaleRatio)}
                         cy={isLineNote ? y - stepPx * 0.55 : y}
                         r={Math.max(1.8, 2.1 * scaleRatio)}
-                        fill={palette.ink}
+                        fill={sp.ink}
                       />
                     )}
 
@@ -915,7 +927,7 @@ export function Staff({
                         y={artY}
                         fontFamily={musicFont}
                         fontSize={Math.round(5.0 * stepPx)}
-                        fill={palette.ink}
+                        fill={sp.ink}
                         textAnchor="middle"
                       >
                         {articulationGlyph(entry.articulation)}
@@ -929,7 +941,7 @@ export function Staff({
                         y={entry.fermata ? ornamentY - 11 : ornamentY}
                         fontFamily={musicFont}
                         fontSize={Math.round(4.6 * stepPx)}
-                        fill={palette.ink}
+                        fill={sp.ink}
                         textAnchor="middle"
                       >
                         {ornamentGlyph(entry.ornament)}
@@ -945,7 +957,7 @@ export function Staff({
                     y={fermataY}
                     fontFamily={musicFont}
                     fontSize={Math.round(5.2 * stepPx)}
-                    fill={palette.ink}
+                    fill={sp.ink}
                     textAnchor="middle"
                   >
                     {'\uE4C0'}
@@ -959,7 +971,7 @@ export function Staff({
                     y={staffTop - 2}
                     fontFamily={musicFont}
                     fontSize={Math.round(5.2 * stepPx)}
-                    fill={palette.ink}
+                    fill={sp.ink}
                   >
                     {breathGlyph(entry.breathAfter)}
                   </SvgText>
@@ -972,7 +984,7 @@ export function Staff({
                     y={dynamicsY}
                     fontFamily={musicFont}
                     fontSize={Math.round(4.6 * stepPx)}
-                    fill={palette.ink}
+                    fill={sp.ink}
                     textAnchor="middle"
                   >
                     {dynamicGlyph(entry.dynamic)}
@@ -998,7 +1010,7 @@ export function Staff({
             return (
               <Path
                 d={`M ${xStart} ${baseY} Q ${(xStart + xEnd) / 2} ${ctrlY} ${xEnd} ${baseY}`}
-                stroke={palette.ink}
+                stroke={sp.ink}
                 strokeWidth={1.65}
                 strokeLinecap="round"
                 fill="none"
@@ -1030,7 +1042,7 @@ export function Staff({
               <Path
                 key={`tie-${idx}`}
                 d={`M ${x1} ${baseY} Q ${(x1 + x2) / 2} ${ctrlY} ${x2} ${baseY}`}
-                stroke={palette.ink}
+                stroke={sp.ink}
                 strokeWidth={1.65}
                 strokeLinecap="round"
                 fill="none"
@@ -1067,7 +1079,7 @@ export function Staff({
               <Path
                 key={`slur-${sIdx}`}
                 d={`M ${x1} ${y1} Q ${(x1 + x2) / 2} ${midY} ${x2} ${y2}`}
-                stroke={palette.ink}
+                stroke={sp.ink}
                 strokeWidth={1.75}
                 strokeLinecap="round"
                 fill="none"
@@ -1099,8 +1111,8 @@ export function Staff({
                 : hp.endEntry === null ? midSpread : 0;
             return (
               <G key={`hp-${hIdx}`}>
-                <Line x1={x1} y1={cy - leftSpread} x2={x2} y2={cy - rightSpread} stroke={palette.ink} strokeWidth={1.25} />
-                <Line x1={x1} y1={cy + leftSpread} x2={x2} y2={cy + rightSpread} stroke={palette.ink} strokeWidth={1.25} />
+                <Line x1={x1} y1={cy - leftSpread} x2={x2} y2={cy - rightSpread} stroke={sp.ink} strokeWidth={1.25} />
+                <Line x1={x1} y1={cy + leftSpread} x2={x2} y2={cy + rightSpread} stroke={sp.ink} strokeWidth={1.25} />
               </G>
             );
           })}
@@ -1133,7 +1145,7 @@ export function Staff({
                     y1={lineY}
                     x2={endX}
                     y2={lineY}
-                    stroke={palette.ink}
+                    stroke={sp.ink}
                     strokeWidth={1.05}
                     strokeOpacity={0.75}
                   />
@@ -1151,7 +1163,7 @@ export function Staff({
               key={vIdx}
               style={[
                 styles.verseIndex,
-                activeVerse === vIdx && styles.verseIndexActive,
+                { color: activeVerse === vIdx ? sp.chord : sp.muted },
                 { top: lyricsTop + vIdx * lyricRowHeight },
               ]}
             >
@@ -1214,14 +1226,18 @@ export function Staff({
                   style={[
                     styles.chordPill,
                     { left: chordLeft, top: Math.max(14, staffTop - 36) },
-                    active && styles.chordPillActive,
+                    active && { backgroundColor: sp.accentSoft },
                   ]}
                 >
                   <Text
                     numberOfLines={1}
                     style={[
                       styles.chordText,
-                      { fontSize: chordFontSize, lineHeight: Math.round(chordFontSize + 3.5) },
+                      {
+                        color: sp.chord,
+                        fontSize: chordFontSize,
+                        lineHeight: Math.round(chordFontSize + 3.5),
+                      },
                     ]}
                   >
                     {entry.chord}
@@ -1272,13 +1288,14 @@ export function Staff({
                           top: lyricsTop + vIdx * lyricRowHeight,
                           width: boxWidth,
                         },
-                        active && activeVerse === vIdx && styles.lyricCellActive,
+                        active && activeVerse === vIdx && { backgroundColor: sp.accentSoft },
                       ]}
                     >
                       <Text
                         style={[
                           styles.lyricText,
                           {
+                            color: active ? sp.chord : sp.ink,
                             fontSize: lyricFontSize,
                             lineHeight: Math.round(lyricFontSize + 5),
                           },
