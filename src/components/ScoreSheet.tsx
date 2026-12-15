@@ -33,6 +33,7 @@ type Props = {
   activeVerse?: number;
   displaySettings?: DisplaySettings;
   sheetPalette?: SheetPalette;
+  fitToWidth?: boolean;
   readOnly?: boolean;
   onSelectMeasure?: (measureIndex: number) => void;
   onSelectEntry?: (measureIndex: number, entryIndex: number) => void;
@@ -82,7 +83,7 @@ function computeMeasureDerivedProps(score: Score, mIdx: number) {
   };
 }
 
-export function ScoreSheet({
+export const ScoreSheet = React.memo(function ScoreSheet({
   score,
   viewMode,
   activeMeasure,
@@ -90,6 +91,7 @@ export function ScoreSheet({
   activeVerse,
   displaySettings = DEFAULT_DISPLAY_SETTINGS,
   sheetPalette = SHEET_THEMES.light,
+  fitToWidth,
   readOnly = false,
   onSelectMeasure,
   onSelectEntry,
@@ -101,6 +103,7 @@ export function ScoreSheet({
   const effectiveWidth = containerWidth > 0 ? containerWidth : Math.max(320, windowWidth - 48);
 
   const { musicFont, showChords, showLyrics, staffScale } = displaySettings;
+  const shouldFitToWidth = fitToWidth ?? displaySettings.fitToWidth ?? true;
 
   const allHairpins = useMemo(() => computeHairpinSpans(score.measures), [score.measures]);
 
@@ -110,8 +113,17 @@ export function ScoreSheet({
         scale: staffScale ?? 'normal',
         showChords,
         showLyrics,
+        fitToWidth: shouldFitToWidth,
       }),
-    [score, effectiveWidth, displaySettings.measuresPerRow, staffScale, showChords, showLyrics],
+    [
+      score,
+      effectiveWidth,
+      displaySettings.measuresPerRow,
+      staffScale,
+      showChords,
+      showLyrics,
+      shouldFitToWidth,
+    ],
   );
 
   function getHairpinsForMeasure(mIdx: number): MeasureHairpinSegment[] {
@@ -352,7 +364,7 @@ export function ScoreSheet({
       )}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   measureContainer: {

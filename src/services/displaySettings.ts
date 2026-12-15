@@ -10,6 +10,7 @@ export type DisplaySettings = {
   measuresPerRow: MeasuresPerRowSetting;
   musicFont: MusicFontId;
   staffScale: StaffScale;
+  fitToWidth: boolean;
   showChords: boolean;
   showLyrics: boolean;
 };
@@ -18,6 +19,7 @@ export const DEFAULT_DISPLAY_SETTINGS: DisplaySettings = {
   measuresPerRow: 'auto',
   musicFont: 'Bravura',
   staffScale: 'normal',
+  fitToWidth: true,
   showChords: true,
   showLyrics: true,
 };
@@ -38,6 +40,7 @@ export const STAFF_SCALE_OPTIONS: readonly {
   value: StaffScale;
   label: string;
 }[] = [
+  { value: 'pdf', label: 'Siêu gọn' },
   { value: 'compact', label: 'Nhỏ gọn' },
   { value: 'normal', label: 'Vừa' },
   { value: 'large', label: 'Lớn' },
@@ -86,13 +89,17 @@ export async function loadDisplaySettings(): Promise<DisplaySettings> {
         : DEFAULT_DISPLAY_SETTINGS.musicFont;
     const sc = parsed.staffScale;
     const validScale: StaffScale =
-      sc === 'compact' || sc === 'normal' || sc === 'large'
+      sc === 'pdf' || sc === 'compact' || sc === 'normal' || sc === 'large'
         ? sc
         : DEFAULT_DISPLAY_SETTINGS.staffScale;
     return {
       measuresPerRow: validMpr,
       musicFont: validFont,
       staffScale: validScale,
+      fitToWidth:
+        typeof parsed.fitToWidth === 'boolean'
+          ? parsed.fitToWidth
+          : DEFAULT_DISPLAY_SETTINGS.fitToWidth,
       showChords:
         typeof parsed.showChords === 'boolean'
           ? parsed.showChords

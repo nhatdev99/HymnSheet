@@ -139,13 +139,13 @@ export function SettingsModal({
                   ))}
                 </View>
                 <Text style={styles.helperText}>
-                  Chế độ Tự động tự cân số ô mỗi dòng theo độ dày nốt và lời bài hát để không bị
-                  chồng chữ. Khi cố định 3–6 ô trên màn hình nhỏ, bạn có thể vuốt ngang mượt.
+                  Khi bật Vừa màn hình, khuông và nốt sẽ tự co gọn giống trang .pdf để không bị cắt
+                  mép phải mà vẫn giữ lời bài hát rõ ràng.
                 </Text>
               </View>
 
               <View style={styles.subGroup}>
-                <Text style={styles.label}>Cỡ khuông nhạc</Text>
+                <Text style={styles.label}>Cỡ khuông nhạc & vừa khung</Text>
                 <View style={styles.chipRow}>
                   {STAFF_SCALE_OPTIONS.map(opt => (
                     <Button
@@ -161,6 +161,17 @@ export function SettingsModal({
                       }
                     />
                   ))}
+                  <Button
+                    label={displaySettings.fitToWidth ? '✓ Vừa màn hình' : 'Vừa màn hình'}
+                    compact
+                    selected={displaySettings.fitToWidth}
+                    onPress={() =>
+                      onChangeDisplaySettings({
+                        ...displaySettings,
+                        fitToWidth: !displaySettings.fitToWidth,
+                      })
+                    }
+                  />
                 </View>
               </View>
 

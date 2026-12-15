@@ -87,6 +87,7 @@ function Workspace() {
     Bravura: require('../assets/Bravura.otf'),
     Leland: require('../assets/Leland.otf'),
     Petaluma: require('../assets/Petaluma.otf'),
+    ionicons: require('../assets/Ionicons.ttf'),
     BeVietnamRegular: BeVietnamPro_400Regular,
     BeVietnamSemiBold: BeVietnamPro_600SemiBold,
     LoraMedium: Lora_500Medium,

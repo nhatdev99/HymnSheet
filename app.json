@@ -40,7 +40,8 @@
           "fonts": [
             "./assets/Bravura.otf",
             "./assets/Leland.otf",
-            "./assets/Petaluma.otf"
+            "./assets/Petaluma.otf",
+            "./assets/Ionicons.ttf"
           ]
         }
       ],

@@ -131,15 +131,17 @@ test('packMeasuresIntoRows adapts cleanly between auto wrapping and fixed N bars
 });
 
 test('staffScale scales stepPx and lyricFontSize monotonically and PDF HTML stays NaN-free', () => {
+  const pStep = resolveStepPx('pdf', 390);
   const cStep = resolveStepPx('compact', 390);
   const nStep = resolveStepPx('normal', 390);
   const lStep = resolveStepPx('large', 390);
-  assert.ok(cStep < nStep && nStep < lStep);
+  assert.ok(pStep < cStep && cStep < nStep && nStep < lStep);
 
+  const pLyric = resolveLyricFontSize('pdf', 390);
   const cLyric = resolveLyricFontSize('compact', 390);
   const nLyric = resolveLyricFontSize('normal', 390);
   const lLyric = resolveLyricFontSize('large', 390);
-  assert.ok(cLyric < nLyric && nLyric < lLyric);
+  assert.ok(pLyric < cLyric && cLyric < nLyric && nLyric < lLyric);
 
   const score = createScore({
     title: 'Kiểm thử PDF đàn hồi',
@@ -153,4 +155,64 @@ test('staffScale scales stepPx and lyricFontSize monotonically and PDF HTML stay
   assert.ok(!html.includes('NaN'));
   assert.ok(html.includes('Ngày'));
   assert.ok(html.includes('chính'));
+});
+
+test('fitToWidth shrinks dense 11-note Vietnamese measures to fit 370px screen with readable lyrics', () => {
+  const denseScore = createScore({
+    title: 'Lý Do Ngài Đến',
+    meter: '4/4',
+    pickup: true,
+    measures: [
+      {
+        entries: [
+          { pitch: { step: 0, alter: 0 }, duration: 1, lyrics: ['Ngày'] },
+          { pitch: { step: 1, alter: 0 }, duration: 1, lyrics: ['xưa'] },
+        ],
+      },
+      {
+        entries: [
+          { pitch: { step: 2, alter: 0 }, duration: 1, chord: 'C', lyrics: ['còn'] },
+          { pitch: { step: 3, alter: 0 }, duration: 1, lyrics: ['thơ,'] },
+          { pitch: { step: 4, alter: 0 }, duration: 2, lyrics: ['tôi'] },
+          { pitch: { step: 5, alter: 0 }, duration: 2, lyrics: ['thầm'] },
+          { pitch: { step: 4, alter: 0 }, duration: 2, lyrics: ['mơ'] },
+          { pitch: { step: 3, alter: 0 }, duration: 2, lyrics: ['đến'] },
+          { pitch: { step: 2, alter: 0 }, duration: 2, lyrics: ['đêm'] },
+          { pitch: { step: 1, alter: 0 }, duration: 2, lyrics: ['Giáng'] },
+          { pitch: { step: 0, alter: 0 }, duration: 2, lyrics: ['Sinh'] },
+        ],
+      },
+      {
+        entries: [
+          { pitch: { step: 2, alter: 0 }, duration: 4, chord: 'Dm', lyrics: ['quà'] },
+          { pitch: { step: 4, alter: 0 }, duration: 4, lyrics: ['bé'] },
+          { pitch: { step: 3, alter: 0 }, duration: 4, lyrics: ['xinh'] },
+          { pitch: { step: 2, alter: 0 }, duration: 4, lyrics: ['dễ'] },
+        ],
+      },
+    ],
+  });
+
+  // Both 'auto' and fixed 3-bars/row must fit inside 370px without horizontal overflow
+  const fitAuto = packMeasuresIntoRows(denseScore, 370, 'auto', {
+    scale: 'normal',
+    showChords: true,
+    showLyrics: true,
+    fitToWidth: true,
+  });
+  assert.equal(fitAuto.needsHorizontalScroll, false);
+  assert.equal(fitAuto.contentWidth, 370);
+  assert.ok(fitAuto.lyricFontSize >= 8.2);
+
+  const fitThree = packMeasuresIntoRows(denseScore, 370, 3, {
+    scale: 'normal',
+    showChords: true,
+    showLyrics: true,
+    fitToWidth: true,
+  });
+  assert.equal(fitThree.needsHorizontalScroll, false);
+  assert.equal(fitThree.contentWidth, 370);
+  assert.equal(fitThree.rows.length, 1);
+  assert.ok(fitThree.stepPx < resolveStepPx('normal', 370));
+  assert.ok(fitThree.lyricFontSize >= 8.2);
 });

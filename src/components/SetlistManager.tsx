@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { keyLabel, Score } from '../score';
@@ -250,13 +251,19 @@ export function SetlistManager({
                   </Text>
                 </View>
                 <View style={styles.cardActions}>
-                  <Button
-                    label="▶ Trình diễn"
-                    tone="primary"
-                    compact
+                  <Pressable
+                    accessibilityRole="button"
                     disabled={resolved.length === 0}
                     onPress={() => onStartSetlist(item)}
-                  />
+                    style={({ pressed }) => [
+                      styles.playBtn,
+                      resolved.length === 0 && styles.playBtnDisabled,
+                      pressed && resolved.length > 0 && styles.pressed,
+                    ]}
+                  >
+                    <Ionicons name="play" size={14} color="#fffefa" />
+                    <Text style={styles.playBtnText}>Trình diễn</Text>
+                  </Pressable>
                   <Button label="Sửa" tone="ghost" compact onPress={() => beginEdit(item)} />
                   <Button
                     label="Xóa"
@@ -451,6 +458,25 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.78,
+  },
+  playBtn: {
+    minHeight: 34,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: p.accent,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+  },
+  playBtnDisabled: {
+    opacity: 0.4,
+  },
+  playBtnText: {
+    color: '#fffefa',
+    fontFamily: fonts.strong,
+    fontSize: 12.5,
   },
   addChip: {
     backgroundColor: p.paper,

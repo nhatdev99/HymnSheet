@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
@@ -22,6 +23,7 @@ import { fonts, palette as p } from '../theme';
 import type { SheetViewMode } from './ScoreSheet';
 
 export type InspectorTab = 'notes' | 'lyrics' | 'chords' | 'symbols';
+type IoniconName = keyof typeof Ionicons.glyphMap;
 
 type Props = {
   score: Score;
@@ -53,6 +55,8 @@ type Props = {
 
 type ChipProps = {
   label: string;
+  icon?: IoniconName;
+  iconRight?: IoniconName;
   onPress: () => void;
   active?: boolean;
   primary?: boolean;
@@ -63,6 +67,8 @@ type ChipProps = {
 
 function BarChip({
   label,
+  icon,
+  iconRight,
   onPress,
   active,
   primary,
@@ -70,6 +76,14 @@ function BarChip({
   disabled,
   accessibilityLabel,
 }: ChipProps) {
+  const iconColor = primary
+    ? p.darkText
+    : danger
+      ? p.danger
+      : active
+        ? p.accent
+        : p.ink;
+
   return (
     <Pressable
       disabled={disabled}
@@ -89,17 +103,21 @@ function BarChip({
         pressed && !disabled && styles.pressed,
       ]}
     >
-      <Text
-        numberOfLines={1}
-        style={[
-          styles.chipText,
-          active && styles.chipTextActive,
-          primary && styles.chipTextPrimary,
-          danger && styles.chipTextDanger,
-        ]}
-      >
-        {label}
-      </Text>
+      {icon && <Ionicons name={icon} size={13.5} color={iconColor} />}
+      {label ? (
+        <Text
+          numberOfLines={1}
+          style={[
+            styles.chipText,
+            active && styles.chipTextActive,
+            primary && styles.chipTextPrimary,
+            danger && styles.chipTextDanger,
+          ]}
+        >
+          {label}
+        </Text>
+      ) : null}
+      {iconRight && <Ionicons name={iconRight} size={13.5} color={iconColor} />}
     </Pressable>
   );
 }
@@ -310,7 +328,7 @@ export function FixedFunctionBar({
                 disabled={!selected || selected.pitch === null}
                 onPress={onToggleTie}
               />
-              {selected && <BarChip label="Xóa" danger onPress={onDeleteEntry} />}
+              {selected && <BarChip label="Xóa" icon="trash-outline" danger onPress={onDeleteEntry} />}
             </>
           )}
 
@@ -325,17 +343,17 @@ export function FixedFunctionBar({
                 />
               ))}
               {score.verseCount < MAX_VERSES && (
-                <BarChip label="+ Lời" onPress={handleAddVerse} />
+                <BarChip label="Lời" icon="add" onPress={handleAddVerse} />
               )}
               <View style={styles.sep} />
-              <BarChip label="‹ Nốt trước" onPress={handlePrevNote} />
-              <BarChip label="Nốt tiếp ›" primary onPress={handleNextLyricNote} />
+              <BarChip label="Nốt trước" icon="chevron-back" onPress={handlePrevNote} />
+              <BarChip label="Nốt tiếp" iconRight="chevron-forward" primary onPress={handleNextLyricNote} />
             </>
           )}
 
           {activeTab === 'chords' && (
             <>
-              <BarChip label="✨ Gợi ý trống" primary onPress={handleQuickSuggestChords} />
+              <BarChip label="Gợi ý trống" icon="sparkles-outline" primary onPress={handleQuickSuggestChords} />
               <View style={styles.sep} />
               {quickChords.map(item => (
                 <BarChip
@@ -350,6 +368,7 @@ export function FixedFunctionBar({
               {targetChordEntry?.chord && (
                 <BarChip
                   label="Xóa hợp âm"
+                  icon="trash-outline"
                   danger
                   onPress={() => handleApplyQuickChord(undefined)}
                 />
@@ -486,15 +505,15 @@ export function FixedFunctionBar({
           />
         </ScrollView>
 
-        {/* Row 2: Primary Dock Navigation & Persistent Utilities */}
+        {/* Row 2: Primary Dock Navigation & Persistent Utilities with Ionicons */}
         <View style={styles.dockRow}>
           <View style={styles.modeGroup}>
             {(
               [
-                { id: 'notes' as InspectorTab, label: wide ? 'Nốt nhạc' : 'Nốt', badge: '♩' },
-                { id: 'lyrics' as InspectorTab, label: 'Lời', badge: 'Aa' },
-                { id: 'chords' as InspectorTab, label: 'Hợp âm', badge: '♯' },
-                { id: 'symbols' as InspectorTab, label: 'Ký hiệu', badge: '𝄐' },
+                { id: 'notes' as InspectorTab, label: wide ? 'Nốt nhạc' : 'Nốt', icon: 'musical-note-outline' as IoniconName },
+                { id: 'lyrics' as InspectorTab, label: 'Lời', icon: 'text-outline' as IoniconName },
+                { id: 'chords' as InspectorTab, label: 'Hợp âm', icon: 'musical-notes-outline' as IoniconName },
+                { id: 'symbols' as InspectorTab, label: 'Ký hiệu', icon: 'sparkles-outline' as IoniconName },
               ]
             ).map(tab => {
               const isSelected = activeTab === tab.id;
@@ -506,18 +525,23 @@ export function FixedFunctionBar({
                   onPress={() => handleSelectTab(tab.id)}
                   style={({ pressed }) => [
                     styles.dockTab,
+                    !wide && styles.dockTabCompact,
                     isSelected && styles.dockTabActive,
                     pressed && styles.pressed,
                   ]}
                 >
-                  {wide && (
-                    <Text style={[styles.dockTabIcon, isSelected && styles.dockTabTextActive]}>
-                      {tab.badge}
-                    </Text>
-                  )}
+                  <Ionicons
+                    name={tab.icon}
+                    size={wide ? 14 : 14}
+                    color={isSelected ? p.gold : p.muted}
+                  />
                   <Text
                     numberOfLines={1}
-                    style={[styles.dockTabText, isSelected && styles.dockTabTextActive]}
+                    style={[
+                      styles.dockTabText,
+                      !wide && styles.dockTabTextCompact,
+                      isSelected && styles.dockTabTextActive,
+                    ]}
                   >
                     {tab.label}
                   </Text>
@@ -528,7 +552,8 @@ export function FixedFunctionBar({
 
           <View style={styles.utilityGroup}>
             <BarChip
-              label={viewMode === 'system' ? '1 ô' : 'Nối tiếp'}
+              label={wide ? (viewMode === 'system' ? '1 ô' : 'Nối tiếp') : ''}
+              icon={viewMode === 'system' ? 'expand-outline' : 'contract-outline'}
               active={viewMode === 'focus'}
               accessibilityLabel={
                 viewMode === 'system' ? 'Chuyển sang phóng to 1 ô nhịp' : 'Chuyển sang khuông nối tiếp'
@@ -536,14 +561,16 @@ export function FixedFunctionBar({
               onPress={onToggleViewMode}
             />
             <BarChip
-              label="+ Ô"
+              label={wide ? 'Ô nhịp' : 'Ô'}
+              icon="add"
               primary
               accessibilityLabel="Thêm ô nhịp mới"
               onPress={onAddMeasure}
             />
             {!wide && (
               <BarChip
-                label={drawerOpen ? 'Ẩn ▾' : 'Mở ▴'}
+                label=""
+                icon={drawerOpen ? 'chevron-down' : 'chevron-up'}
                 active={drawerOpen}
                 accessibilityLabel={drawerOpen ? 'Thu gọn bảng công cụ chi tiết' : 'Mở bảng công cụ chi tiết'}
                 onPress={onToggleDrawer}
@@ -622,13 +649,19 @@ const styles = StyleSheet.create({
   },
   dockTab: {
     flex: 1,
-    minHeight: 36,
+    minHeight: 38,
     borderRadius: 8,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 3,
-    paddingHorizontal: 2,
+    gap: 4,
+    paddingHorizontal: 3,
+  },
+  dockTabCompact: {
+    flexDirection: 'column',
+    gap: 1,
+    paddingVertical: 3,
+    paddingHorizontal: 1,
   },
   dockTabActive: {
     backgroundColor: p.dark,
@@ -642,6 +675,10 @@ const styles = StyleSheet.create({
     fontSize: 11.2,
     fontFamily: fonts.strong,
     color: p.ink,
+  },
+  dockTabTextCompact: {
+    fontSize: 9.8,
+    lineHeight: 12,
   },
   dockTabTextActive: {
     color: p.gold,
@@ -660,8 +697,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: p.border,
     backgroundColor: p.paper,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 4,
   },
   chipActive: {
     borderColor: p.accent,

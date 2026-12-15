@@ -1,5 +1,7 @@
+import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Animated,
   GestureResponderEvent,
   NativeScrollEvent,
   NativeSyntheticEvent,
@@ -36,7 +38,7 @@ import {
   PerformancePrefs,
   savePerformancePrefs,
 } from '../services/performanceStorage';
-import { fonts, SHEET_THEMES, STAGE_THEME_OPTIONS } from '../theme';
+import { fonts, SHEET_THEMES, STAGE_THEME_OPTIONS, StageThemeId } from '../theme';
 import { ScoreSheet } from './ScoreSheet';
 
 type DrawerKind = 'tone' | 'display' | 'queue' | null;
@@ -51,6 +53,12 @@ type Props = {
   onEditScore: (scoreId: string) => void;
   onClose: () => void;
 };
+
+function themeIconName(id: StageThemeId): keyof typeof Ionicons.glyphMap {
+  if (id === 'dark') return 'moon-outline';
+  if (id === 'sepia') return 'book-outline';
+  return 'sunny-outline';
+}
 
 export function PerformanceScreen({
   queue,
@@ -77,16 +85,25 @@ export function PerformanceScreen({
   const [capoFret, setCapoFret] = useState(0);
   const [savedNotice, setSavedNotice] = useState('');
   const [autoScrolling, setAutoScrolling] = useState(false);
-  const [scrollProgress, setScrollProgress] = useState(0);
+  const [showBackToTop, setShowBackToTop] = useState(false);
   const [edgeFlash, setEdgeFlash] = useState<'left' | 'right' | null>(null);
   const [prefs, setPrefs] = useState<PerformancePrefs>(DEFAULT_PERFORMANCE_PREFS);
 
+  // Zero-re-render animated progress bar & non-stuttering auto-scroll refs
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const scrollYRef = useRef(0);
+  const progressAnim = useRef(new Animated.Value(0)).current;
+  const exactScrollYRef = useRef(0);
+  const lastDispatchedYRef = useRef(0);
+  const autoScrollingRef = useRef(false);
+  const showTopRef = useRef(false);
   const viewportHRef = useRef(windowHeight);
   const contentHRef = useRef(windowHeight);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    autoScrollingRef.current = autoScrolling;
+  }, [autoScrolling]);
 
   useEffect(() => {
     loadPerformancePrefs().then(setPrefs);
@@ -101,7 +118,6 @@ export function PerformanceScreen({
 
   const safeIndex = Math.max(0, Math.min(queue.length - 1, currentIndex));
   const currentScore = queue[safeIndex];
-
   const sp = SHEET_THEMES[prefs.stageTheme];
 
   const transformed = useMemo(() => {
@@ -119,6 +135,20 @@ export function PerformanceScreen({
     [currentScore?.tempo],
   );
 
+  function syncBackToTopFlag(y: number) {
+    const next = y > 40;
+    if (next !== showTopRef.current) {
+      showTopRef.current = next;
+      setShowBackToTop(next);
+    }
+  }
+
+  function updateProgressBar(y: number, maxScroll: number) {
+    const ratio = maxScroll > 0 ? Math.max(0, Math.min(1, y / maxScroll)) : 0;
+    progressAnim.setValue(ratio);
+    syncBackToTopFlag(y);
+  }
+
   function updatePrefs(patch: Partial<PerformancePrefs>) {
     setPrefs(prev => {
       const next = { ...prev, ...patch };
@@ -133,33 +163,39 @@ export function PerformanceScreen({
     setSemitones(0);
     setCapoFret(0);
     setSavedNotice('');
+    autoScrollingRef.current = false;
     setAutoScrolling(false);
     setActiveDrawer(null);
-    scrollYRef.current = 0;
-    setScrollProgress(0);
+    exactScrollYRef.current = 0;
+    lastDispatchedYRef.current = 0;
+    updateProgressBar(0, 1);
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   }
 
   function triggerEdgeFlash(side: 'left' | 'right') {
     setEdgeFlash(side);
     if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
-    flashTimerRef.current = setTimeout(() => setEdgeFlash(null), 260);
+    flashTimerRef.current = setTimeout(() => setEdgeFlash(null), 240);
   }
 
   function scrollToTop() {
+    autoScrollingRef.current = false;
     setAutoScrolling(false);
-    scrollYRef.current = 0;
-    setScrollProgress(0);
+    exactScrollYRef.current = 0;
+    lastDispatchedYRef.current = 0;
+    updateProgressBar(0, 1);
     scrollRef.current?.scrollTo({ y: 0, animated: true });
   }
 
   function stepPage(direction: -1 | 1) {
+    autoScrollingRef.current = false;
     setAutoScrolling(false);
     const maxScroll = Math.max(0, contentHRef.current - viewportHRef.current);
     const delta = Math.max(180, Math.round(viewportHRef.current * 0.85));
-    const targetY = Math.max(0, Math.min(maxScroll, scrollYRef.current + direction * delta));
-    scrollYRef.current = targetY;
-    setScrollProgress(maxScroll > 0 ? targetY / maxScroll : 0);
+    const targetY = Math.max(0, Math.min(maxScroll, exactScrollYRef.current + direction * delta));
+    exactScrollYRef.current = targetY;
+    lastDispatchedYRef.current = targetY;
+    updateProgressBar(targetY, maxScroll);
     scrollRef.current?.scrollTo({ y: targetY, animated: true });
     triggerEdgeFlash(direction > 0 ? 'right' : 'left');
   }
@@ -184,31 +220,45 @@ export function PerformanceScreen({
   }
 
   function handleScroll(event: NativeSyntheticEvent<NativeScrollEvent>) {
-    const y = event.nativeEvent.contentOffset.y;
     const vh = event.nativeEvent.layoutMeasurement.height;
     const ch = event.nativeEvent.contentSize.height;
-    scrollYRef.current = y;
     viewportHRef.current = vh;
     contentHRef.current = ch;
+
+    // Never overwrite exactScrollYRef with stale async native offsets while auto-scrolling!
+    if (autoScrollingRef.current) return;
+
+    const y = event.nativeEvent.contentOffset.y;
+    exactScrollYRef.current = y;
+    lastDispatchedYRef.current = y;
     const maxScroll = Math.max(0, ch - vh);
-    setScrollProgress(maxScroll > 0 ? Math.max(0, Math.min(1, y / maxScroll)) : 0);
+    updateProgressBar(y, maxScroll);
   }
 
-  // Smooth requestAnimationFrame auto-scroll loop
+  // Silky-smooth 60/120fps requestAnimationFrame auto-scroll loop with ZERO React re-renders
   useEffect(() => {
     if (!autoScrolling || !currentScore) return;
+    autoScrollingRef.current = true;
+    lastDispatchedYRef.current = exactScrollYRef.current;
+
     let rafId: number | null = null;
     let lastTs = 0;
 
     const tick = (ts: number) => {
+      if (!autoScrollingRef.current) return;
       if (lastTs === 0) {
         lastTs = ts;
+        rafId = requestAnimationFrame(tick);
+        return;
       }
-      const dtSec = Math.min(0.1, Math.max(0, (ts - lastTs) / 1000));
+
+      // Clamp frame delta to <= 50ms to prevent sudden jumps after brief UI work
+      const dtSec = Math.min(0.05, Math.max(0, (ts - lastTs) / 1000));
       lastTs = ts;
 
       const maxScroll = Math.max(0, contentHRef.current - viewportHRef.current);
-      if (maxScroll <= 4 || scrollYRef.current >= maxScroll - 1) {
+      if (maxScroll <= 4 || exactScrollYRef.current >= maxScroll - 0.5) {
+        autoScrollingRef.current = false;
         setAutoScrolling(false);
         return;
       }
@@ -221,12 +271,18 @@ export function PerformanceScreen({
         speedMultiplier: prefs.scrollSpeed,
       });
 
-      const nextY = Math.min(maxScroll, scrollYRef.current + pxPerSec * dtSec);
-      scrollYRef.current = nextY;
-      setScrollProgress(nextY / maxScroll);
-      scrollRef.current?.scrollTo({ y: nextY, animated: false });
+      const nextY = Math.min(maxScroll, exactScrollYRef.current + pxPerSec * dtSec);
+      exactScrollYRef.current = nextY;
 
-      if (nextY >= maxScroll - 1) {
+      // Dispatch scrollTo only when accumulated delta reaches at least 0.5pt (clean Retina sub-pixel)
+      if (nextY - lastDispatchedYRef.current >= 0.5 || nextY >= maxScroll) {
+        lastDispatchedYRef.current = nextY;
+        scrollRef.current?.scrollTo({ y: nextY, animated: false });
+        updateProgressBar(nextY, maxScroll);
+      }
+
+      if (nextY >= maxScroll - 0.5) {
+        autoScrollingRef.current = false;
         setAutoScrolling(false);
         return;
       }
@@ -235,6 +291,7 @@ export function PerformanceScreen({
 
     rafId = requestAnimationFrame(tick);
     return () => {
+      autoScrollingRef.current = false;
       if (rafId !== null) cancelAnimationFrame(rafId);
     };
   }, [autoScrolling, currentScore, detectedBpm, prefs.scrollSpeed]);
@@ -263,6 +320,11 @@ export function PerformanceScreen({
     setActiveDrawer(prev => (prev === kind ? null : kind));
   }
 
+  const progressWidth = progressAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0%', '100%'],
+  });
+
   if (!currentScore || !transformed) {
     return (
       <SafeAreaView style={[styles.emptyRoot, { backgroundColor: sp.screenBg }]}>
@@ -274,6 +336,7 @@ export function PerformanceScreen({
           onPress={onClose}
           style={[styles.chromeBtn, { backgroundColor: sp.chromeButtonActiveBg }]}
         >
+          <Ionicons name="chevron-back" size={16} color={sp.chromeButtonActiveText} />
           <Text style={[styles.chromeBtnText, { color: sp.chromeButtonActiveText }]}>
             Quay lại
           </Text>
@@ -285,14 +348,18 @@ export function PerformanceScreen({
   const soundingKeyText = keyLabel(transformed.soundingKey);
   const toneButtonLabel =
     capoFret > 0
-      ? `${shortKeyLabel(transformed.soundingKey)} · C${capoFret}`
+      ? `${shortKeyLabel(transformed.soundingKey)}·C${capoFret}`
       : semitones !== 0
-        ? `${shortKeyLabel(transformed.soundingKey)} (${semitones > 0 ? `+${semitones}` : semitones})`
+        ? `${shortKeyLabel(transformed.soundingKey)}${semitones > 0 ? `+${semitones}` : semitones}`
         : shortKeyLabel(transformed.soundingKey);
 
   const hasMultipleSongs = queue.length > 1;
-  const topPad = controlsVisible ? (isCompact ? 58 : 62) : 10;
-  const bottomPad = controlsVisible ? (activeDrawer ? 260 : 96) : 32;
+  const topPad = controlsVisible ? (isCompact ? 56 : 60) : 10;
+  const bottomPad = controlsVisible ? (activeDrawer ? 280 : 90) : 32;
+
+  const toneActive = activeDrawer === 'tone' || semitones !== 0 || capoFret > 0;
+  const displayActive = activeDrawer === 'display';
+  const queueActive = activeDrawer === 'queue';
 
   return (
     <SafeAreaView
@@ -300,838 +367,915 @@ export function PerformanceScreen({
       style={[styles.root, { backgroundColor: sp.screenBg }]}
     >
       <View style={styles.innerStage}>
-      <StatusBar barStyle={sp.statusBarStyle} />
+        <StatusBar barStyle={sp.statusBarStyle} />
 
-      {/* Hairline reading progress bar along the top edge */}
-      <View pointerEvents="none" style={styles.progressTrack}>
-        <View
-          style={[
-            styles.progressFill,
+        {/* Zero-re-render hairline reading progress bar */}
+        <View pointerEvents="none" style={styles.progressTrack}>
+          <Animated.View
+            style={[
+              styles.progressFill,
+              {
+                width: progressWidth,
+                backgroundColor: sp.chord,
+              },
+            ]}
+          />
+        </View>
+
+        {/* Main full-screen scrollable sheet canvas */}
+        <ScrollView
+          ref={scrollRef}
+          style={styles.scroll}
+          contentContainerStyle={[
+            styles.scrollContent,
             {
-              width: `${Math.round(scrollProgress * 100)}%`,
-              backgroundColor: sp.chord,
+              paddingTop: topPad,
+              paddingBottom: bottomPad,
+              paddingHorizontal: isLandscape ? 18 : 6,
             },
           ]}
-        />
-      </View>
-
-      {/* Main full-screen scrollable sheet canvas */}
-      <ScrollView
-        ref={scrollRef}
-        style={styles.scroll}
-        contentContainerStyle={[
-          styles.scrollContent,
-          {
-            paddingTop: topPad,
-            paddingBottom: bottomPad,
-            paddingHorizontal: isLandscape ? 20 : 10,
-          },
-        ]}
-        onScroll={handleScroll}
-        onScrollBeginDrag={() => {
-          if (autoScrolling) setAutoScrolling(false);
-        }}
-        onLayout={e => {
-          viewportHRef.current = e.nativeEvent.layout.height;
-        }}
-        onContentSizeChange={(_w, h) => {
-          contentHRef.current = h;
-        }}
-        scrollEventThrottle={16}
-        showsVerticalScrollIndicator={false}
-      >
-        <Pressable
-          accessible={false}
-          testID="performance-sheet-tap"
-          onPress={handleSheetTap}
-          style={styles.sheetTapSurface}
-        >
-          {/* Printed sheet masthead */}
-          <View style={styles.masthead}>
-            {hasMultipleSongs && (
-              <Text style={[styles.queueBadge, { color: sp.muted }]}>
-                {queueTitle ? `${queueTitle} · ` : ''}Bài {safeIndex + 1} / {queue.length}
-              </Text>
-            )}
-            <Text style={[styles.songTitle, { color: sp.ink }]}>
-              {currentScore.title.trim() || 'Bản nhạc chưa đặt tên'}
-            </Text>
-            <View style={styles.metaRow}>
-              <Text style={[styles.metaChip, { color: sp.chord, backgroundColor: sp.keyBadgeBg }]}>
-                {soundingKeyText}
-                {semitones !== 0 ? ` (${semitones > 0 ? `+${semitones}` : semitones})` : ''}
-              </Text>
-              {capoFret > 0 && transformed.capoShapeKey ? (
-                <Text
-                  testID="capo-active-badge"
-                  style={[
-                    styles.metaChip,
-                    { color: sp.sectionText, backgroundColor: sp.sectionBg },
-                  ]}
-                >
-                  Capo {capoFret} · thế {shortKeyLabel(transformed.capoShapeKey)}
-                </Text>
-              ) : null}
-              <Text style={[styles.metaPlain, { color: sp.muted }]}>
-                Nhịp {currentScore.meter}
-              </Text>
-              {currentScore.tempo ? (
-                <Text style={[styles.metaPlain, { color: sp.muted }]}>
-                  · {currentScore.tempo}
-                </Text>
-              ) : null}
-              {currentScore.composer ? (
-                <Text style={[styles.metaPlain, { color: sp.muted }]}>
-                  · {currentScore.composer}
-                </Text>
-              ) : null}
-            </View>
-          </View>
-
-          {/* Read-only elastic vector sheet */}
-          <ScoreSheet
-            score={transformed.displayScore}
-            viewMode="system"
-            activeMeasure={0}
-            selectedEntry={null}
-            displaySettings={displaySettings}
-            sheetPalette={sp}
-            readOnly
-          />
-        </Pressable>
-      </ScrollView>
-
-      {/* Subtle page-turn edge feedback flash */}
-      {edgeFlash && (
-        <View
-          pointerEvents="none"
-          style={[
-            styles.edgeFlash,
-            edgeFlash === 'left' ? styles.edgeFlashLeft : styles.edgeFlashRight,
-            { backgroundColor: sp.chord },
-          ]}
-        />
-      )}
-
-      {/* Subtle floating button to bring controls back when hidden */}
-      {!controlsVisible && (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Hiện thanh công cụ trình diễn"
-          testID="performance-show-controls"
-          onPress={() => setControlsVisible(true)}
-          style={[
-            styles.revealPill,
-            { backgroundColor: sp.chromeBg, borderColor: sp.chromeBorder },
-          ]}
-        >
-          <Text style={[styles.revealPillText, { color: sp.chromeText }]}>
-            {autoScrolling ? '❚❚ Đang cuộn' : 'Công cụ'}
-          </Text>
-        </Pressable>
-      )}
-
-      {/* Top Floating Bar */}
-      {controlsVisible && (
-        <View
-          testID="performance-top-bar"
-          style={[
-            styles.topBar,
-            { backgroundColor: sp.chromeBg, borderBottomColor: sp.chromeBorder },
-          ]}
+          decelerationRate="normal"
+          onScroll={handleScroll}
+          onScrollBeginDrag={() => {
+            if (autoScrollingRef.current) {
+              autoScrollingRef.current = false;
+              setAutoScrolling(false);
+            }
+          }}
+          onLayout={e => {
+            viewportHRef.current = e.nativeEvent.layout.height;
+          }}
+          onContentSizeChange={(_w, h) => {
+            contentHRef.current = h;
+          }}
+          scrollEventThrottle={32}
+          showsVerticalScrollIndicator={false}
         >
           <Pressable
-            accessibilityRole="button"
-            onPress={onClose}
-            style={[styles.chromeBtn, { backgroundColor: sp.chromeButtonBg }]}
+            accessible={false}
+            testID="performance-sheet-tap"
+            onPress={handleSheetTap}
+            style={styles.sheetTapSurface}
           >
-            <Text style={[styles.chromeBtnText, { color: sp.chromeText }]}>‹ Thoát</Text>
-          </Pressable>
-
-          <View style={styles.topCenter}>
-            <Text numberOfLines={1} style={[styles.topTitle, { color: sp.chromeText }]}>
-              {currentScore.title.trim() || 'Bản nhạc chưa đặt tên'}
-            </Text>
-            {hasMultipleSongs && (
-              <Text style={[styles.topSub, { color: sp.chromeMuted }]}>
-                Bài {safeIndex + 1}/{queue.length}
+            {/* Printed sheet masthead */}
+            <View style={styles.masthead}>
+              {hasMultipleSongs && (
+                <Text style={[styles.queueBadge, { color: sp.muted }]}>
+                  {queueTitle ? `${queueTitle} · ` : ''}Bài {safeIndex + 1} / {queue.length}
+                </Text>
+              )}
+              <Text style={[styles.songTitle, { color: sp.ink }]}>
+                {currentScore.title.trim() || 'Bản nhạc chưa đặt tên'}
               </Text>
-            )}
-          </View>
+              <View style={styles.metaRow}>
+                <Text style={[styles.metaChip, { color: sp.chord, backgroundColor: sp.keyBadgeBg }]}>
+                  {soundingKeyText}
+                  {semitones !== 0 ? ` (${semitones > 0 ? `+${semitones}` : semitones})` : ''}
+                </Text>
+                {capoFret > 0 && transformed.capoShapeKey ? (
+                  <Text
+                    testID="capo-active-badge"
+                    style={[
+                      styles.metaChip,
+                      { color: sp.sectionText, backgroundColor: sp.sectionBg },
+                    ]}
+                  >
+                    Capo {capoFret} · thế {shortKeyLabel(transformed.capoShapeKey)}
+                  </Text>
+                ) : null}
+                <Text style={[styles.metaPlain, { color: sp.muted }]}>
+                  Nhịp {currentScore.meter}
+                </Text>
+                {currentScore.tempo ? (
+                  <Text style={[styles.metaPlain, { color: sp.muted }]}>
+                    · {currentScore.tempo}
+                  </Text>
+                ) : null}
+                {currentScore.composer ? (
+                  <Text style={[styles.metaPlain, { color: sp.muted }]}>
+                    · {currentScore.composer}
+                  </Text>
+                ) : null}
+              </View>
+            </View>
 
-          <View style={styles.topRight}>
-            {hasMultipleSongs && (
-              <>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Bài trước"
-                  disabled={safeIndex === 0}
-                  onPress={() => switchSong(safeIndex - 1)}
-                  style={[
-                    styles.chromeBtn,
-                    { backgroundColor: sp.chromeButtonBg },
-                    safeIndex === 0 && styles.btnDisabled,
-                  ]}
-                >
-                  <Text style={[styles.chromeBtnText, { color: sp.chromeText }]}>
-                    {isCompact ? '‹' : '‹ Trước'}
-                  </Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Bài tiếp theo"
-                  disabled={safeIndex >= queue.length - 1}
-                  onPress={() => switchSong(safeIndex + 1)}
-                  style={[
-                    styles.chromeBtn,
-                    { backgroundColor: sp.chromeButtonBg },
-                    safeIndex >= queue.length - 1 && styles.btnDisabled,
-                  ]}
-                >
-                  <Text style={[styles.chromeBtnText, { color: sp.chromeText }]}>
-                    {isCompact ? '›' : 'Sau ›'}
-                  </Text>
-                </Pressable>
-              </>
-            )}
+            {/* Read-only PDF-fitted elastic vector sheet */}
+            <ScoreSheet
+              score={transformed.displayScore}
+              viewMode="system"
+              activeMeasure={0}
+              selectedEntry={null}
+              displaySettings={displaySettings}
+              sheetPalette={sp}
+              fitToWidth={displaySettings.fitToWidth}
+              readOnly
+            />
+          </Pressable>
+        </ScrollView>
+
+        {/* Subtle page-turn edge feedback flash */}
+        {edgeFlash && (
+          <View
+            pointerEvents="none"
+            style={[
+              styles.edgeFlash,
+              edgeFlash === 'left' ? styles.edgeFlashLeft : styles.edgeFlashRight,
+              { backgroundColor: sp.chord },
+            ]}
+          />
+        )}
+
+        {/* Subtle floating button to bring controls back when hidden */}
+        {!controlsVisible && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Hiện thanh công cụ trình diễn"
+            testID="performance-show-controls"
+            onPress={() => setControlsVisible(true)}
+            style={[
+              styles.revealPill,
+              { backgroundColor: sp.chromeBg, borderColor: sp.chromeBorder },
+            ]}
+          >
+            <Ionicons
+              name={autoScrolling ? 'pause' : 'ellipsis-horizontal'}
+              size={15}
+              color={sp.chromeText}
+            />
+            <Text style={[styles.revealPillText, { color: sp.chromeText }]}>
+              {autoScrolling ? 'Đang cuộn' : 'Công cụ'}
+            </Text>
+          </Pressable>
+        )}
+
+        {/* Top Floating Bar */}
+        {controlsVisible && (
+          <View
+            testID="performance-top-bar"
+            style={[
+              styles.topBar,
+              { backgroundColor: sp.chromeBg, borderBottomColor: sp.chromeBorder },
+            ]}
+          >
             <Pressable
               accessibilityRole="button"
-              onPress={() => onEditScore(currentScore.id)}
+              onPress={onClose}
               style={[styles.chromeBtn, { backgroundColor: sp.chromeButtonBg }]}
             >
-              <Text style={[styles.chromeBtnText, { color: sp.chromeText }]}>Sửa</Text>
+              <Ionicons name="chevron-back" size={16} color={sp.chromeText} />
+              <Text style={[styles.chromeBtnText, { color: sp.chromeText }]}>Thoát</Text>
             </Pressable>
-          </View>
-        </View>
-      )}
 
-      {/* Bottom Floating Dock + Inline Tray */}
-      {controlsVisible && (
-        <View style={styles.bottomAnchor} pointerEvents="box-none">
-          {/* Inline Drawer Panel (no Modal so gestures & rotation stay smooth) */}
-          {activeDrawer === 'tone' && (
-            <View
-              testID="performance-tone-drawer"
-              style={[
-                styles.drawer,
-                { backgroundColor: sp.chromeBg, borderColor: sp.chromeBorder },
-              ]}
-            >
-              <View style={styles.drawerHeader}>
-                <Text style={[styles.drawerTitle, { color: sp.chromeText }]}>
-                  Đổi giọng & Capo Guitar
+            <View style={styles.topCenter}>
+              <Text numberOfLines={1} style={[styles.topTitle, { color: sp.chromeText }]}>
+                {currentScore.title.trim() || 'Bản nhạc chưa đặt tên'}
+              </Text>
+              {hasMultipleSongs && (
+                <Text style={[styles.topSub, { color: sp.chromeMuted }]}>
+                  Bài {safeIndex + 1}/{queue.length}
                 </Text>
-                <Pressable onPress={() => setActiveDrawer(null)}>
-                  <Text style={[styles.drawerClose, { color: sp.chromeMuted }]}>Đóng ▾</Text>
-                </Pressable>
-              </View>
+              )}
+            </View>
 
-              <View style={styles.toneRow}>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => setSemitones(s => Math.max(-11, s - 1))}
-                  style={[styles.pillBtn, { backgroundColor: sp.chromeButtonBg }]}
-                >
-                  <Text style={[styles.pillBtnText, { color: sp.chromeText }]}>−½ Tone</Text>
-                </Pressable>
-
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={semitones === 0}
-                  onPress={() => setSemitones(0)}
-                  style={[
-                    styles.pillBtn,
-                    {
-                      backgroundColor:
-                        semitones === 0 ? sp.chromeButtonBg : sp.chromeButtonActiveBg,
-                    },
-                    semitones === 0 && styles.btnDisabled,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.pillBtnText,
-                      {
-                        color:
-                          semitones === 0 ? sp.chromeText : sp.chromeButtonActiveText,
-                      },
-                    ]}
-                  >
-                    {semitones === 0
-                      ? `Giọng gốc (${soundingKeyText})`
-                      : `Về gốc · ${soundingKeyText}`}
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => setSemitones(s => Math.min(11, s + 1))}
-                  style={[styles.pillBtn, { backgroundColor: sp.chromeButtonBg }]}
-                >
-                  <Text style={[styles.pillBtnText, { color: sp.chromeText }]}>+½ Tone</Text>
-                </Pressable>
-              </View>
-
-              {semitones !== 0 && (
-                <View style={styles.saveToneRow}>
-                  <Text style={[styles.helperText, { color: sp.chromeMuted }]}>
-                    Đang đổi tạm thời ({semitones > 0 ? `+${semitones}` : semitones} nửa cung),
-                    không sửa bản gốc.
-                  </Text>
+            <View style={styles.topRight}>
+              {hasMultipleSongs && (
+                <>
                   <Pressable
                     accessibilityRole="button"
-                    onPress={handleSaveTransposed}
-                    style={[styles.pillBtn, { backgroundColor: sp.chromeButtonActiveBg }]}
+                    accessibilityLabel="Bài trước"
+                    disabled={safeIndex === 0}
+                    onPress={() => switchSong(safeIndex - 1)}
+                    style={[
+                      styles.chromeBtn,
+                      { backgroundColor: sp.chromeButtonBg },
+                      safeIndex === 0 && styles.btnDisabled,
+                    ]}
                   >
-                    <Text
-                      style={[styles.pillBtnText, { color: sp.chromeButtonActiveText }]}
-                    >
-                      Lưu giọng mới
-                    </Text>
+                    <Ionicons name="chevron-back" size={15} color={sp.chromeText} />
+                    {!isCompact && (
+                      <Text style={[styles.chromeBtnText, { color: sp.chromeText }]}>Trước</Text>
+                    )}
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Bài tiếp theo"
+                    disabled={safeIndex >= queue.length - 1}
+                    onPress={() => switchSong(safeIndex + 1)}
+                    style={[
+                      styles.chromeBtn,
+                      { backgroundColor: sp.chromeButtonBg },
+                      safeIndex >= queue.length - 1 && styles.btnDisabled,
+                    ]}
+                  >
+                    {!isCompact && (
+                      <Text style={[styles.chromeBtnText, { color: sp.chromeText }]}>Sau</Text>
+                    )}
+                    <Ionicons name="chevron-forward" size={15} color={sp.chromeText} />
+                  </Pressable>
+                </>
+              )}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Chỉnh sửa bản nhạc"
+                onPress={() => onEditScore(currentScore.id)}
+                style={[styles.chromeBtn, { backgroundColor: sp.chromeButtonBg }]}
+              >
+                <Ionicons name="create-outline" size={15} color={sp.chromeText} />
+                <Text style={[styles.chromeBtnText, { color: sp.chromeText }]}>Sửa</Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
+
+        {/* Bottom Floating Dock + Inline Tray */}
+        {controlsVisible && (
+          <View style={styles.bottomAnchor} pointerEvents="box-none">
+            {activeDrawer === 'tone' && (
+              <View
+                testID="performance-tone-drawer"
+                style={[
+                  styles.drawer,
+                  { backgroundColor: sp.chromeBg, borderColor: sp.chromeBorder },
+                ]}
+              >
+                <View style={styles.drawerHeader}>
+                  <Text style={[styles.drawerTitle, { color: sp.chromeText }]}>
+                    Đổi giọng & Capo Guitar
+                  </Text>
+                  <Pressable onPress={() => setActiveDrawer(null)} style={styles.drawerCloseBtn}>
+                    <Text style={[styles.drawerClose, { color: sp.chromeMuted }]}>Đóng</Text>
+                    <Ionicons name="chevron-down" size={15} color={sp.chromeMuted} />
                   </Pressable>
                 </View>
-              )}
 
-              {savedNotice ? (
-                <Text style={[styles.noticeText, { color: sp.chord }]}>{savedNotice}</Text>
-              ) : null}
+                <View style={styles.toneRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setSemitones(s => Math.max(-11, s - 1))}
+                    style={[styles.pillBtn, { backgroundColor: sp.chromeButtonBg }]}
+                  >
+                    <Ionicons name="remove" size={14} color={sp.chromeText} />
+                    <Text style={[styles.pillBtnText, { color: sp.chromeText }]}>½ Tone</Text>
+                  </Pressable>
 
-              <Text style={[styles.sectionCaption, { color: sp.chromeMuted }]}>
-                Capo cho Guitar (chỉ đổi hợp âm sang thế bấm tay trái)
-              </Text>
-              <View style={styles.chipWrap}>
-                {Array.from({ length: MAX_CAPO_FRET + 1 }, (_, fret) => {
-                  const selected = capoFret === fret;
-                  return (
-                    <Pressable
-                      key={fret}
-                      accessibilityRole="button"
-                      onPress={() => setCapoFret(fret)}
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={semitones === 0}
+                    onPress={() => setSemitones(0)}
+                    style={[
+                      styles.pillBtn,
+                      {
+                        backgroundColor:
+                          semitones === 0 ? sp.chromeButtonBg : sp.chromeButtonActiveBg,
+                      },
+                      semitones === 0 && styles.btnDisabled,
+                    ]}
+                  >
+                    <Text
                       style={[
-                        styles.chip,
+                        styles.pillBtnText,
                         {
-                          backgroundColor: selected
-                            ? sp.chromeButtonActiveBg
-                            : sp.chromeButtonBg,
+                          color:
+                            semitones === 0 ? sp.chromeText : sp.chromeButtonActiveText,
                         },
                       ]}
                     >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          {
-                            color: selected ? sp.chromeButtonActiveText : sp.chromeText,
-                          },
-                        ]}
-                      >
-                        {fret === 0 ? 'Không' : `Capo ${fret}`}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
+                      {semitones === 0
+                        ? `Giọng gốc (${soundingKeyText})`
+                        : `Về gốc · ${soundingKeyText}`}
+                    </Text>
+                  </Pressable>
 
-              {capoSuggestions.length > 0 && (
-                <View style={styles.suggestRow}>
-                  <Text style={[styles.helperText, { color: sp.chromeMuted }]}>
-                    Gợi ý dễ bấm:
-                  </Text>
-                  {capoSuggestions.map(sug => (
-                    <Pressable
-                      key={sug.fret}
-                      accessibilityRole="button"
-                      onPress={() => setCapoFret(sug.fret)}
-                      style={[
-                        styles.suggestChip,
-                        {
-                          backgroundColor:
-                            capoFret === sug.fret ? sp.chromeButtonActiveBg : sp.sectionBg,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          {
-                            color:
-                              capoFret === sug.fret
-                                ? sp.chromeButtonActiveText
-                                : sp.sectionText,
-                          },
-                        ]}
-                      >
-                        {sug.label}
-                      </Text>
-                    </Pressable>
-                  ))}
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setSemitones(s => Math.min(11, s + 1))}
+                    style={[styles.pillBtn, { backgroundColor: sp.chromeButtonBg }]}
+                  >
+                    <Ionicons name="add" size={14} color={sp.chromeText} />
+                    <Text style={[styles.pillBtnText, { color: sp.chromeText }]}>½ Tone</Text>
+                  </Pressable>
                 </View>
-              )}
-            </View>
-          )}
 
-          {activeDrawer === 'display' && (
-            <View
-              testID="performance-display-drawer"
-              style={[
-                styles.drawer,
-                { backgroundColor: sp.chromeBg, borderColor: sp.chromeBorder },
-              ]}
-            >
-              <View style={styles.drawerHeader}>
-                <Text style={[styles.drawerTitle, { color: sp.chromeText }]}>
-                  Hiển thị sân khấu
+                {semitones !== 0 && (
+                  <View style={styles.saveToneRow}>
+                    <Text style={[styles.helperText, { color: sp.chromeMuted }]}>
+                      Đang đổi tạm thời ({semitones > 0 ? `+${semitones}` : semitones} nửa cung),
+                      không sửa bản gốc.
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={handleSaveTransposed}
+                      style={[styles.pillBtn, { backgroundColor: sp.chromeButtonActiveBg }]}
+                    >
+                      <Ionicons name="checkmark" size={15} color={sp.chromeButtonActiveText} />
+                      <Text
+                        style={[styles.pillBtnText, { color: sp.chromeButtonActiveText }]}
+                      >
+                        Lưu giọng mới
+                      </Text>
+                    </Pressable>
+                  </View>
+                )}
+
+                {savedNotice ? (
+                  <Text style={[styles.noticeText, { color: sp.chord }]}>{savedNotice}</Text>
+                ) : null}
+
+                <Text style={[styles.sectionCaption, { color: sp.chromeMuted }]}>
+                  Capo cho Guitar (chỉ đổi hợp âm sang thế bấm tay trái)
                 </Text>
-                <Pressable onPress={() => setActiveDrawer(null)}>
-                  <Text style={[styles.drawerClose, { color: sp.chromeMuted }]}>Đóng ▾</Text>
-                </Pressable>
-              </View>
-
-              <Text style={[styles.sectionCaption, { color: sp.chromeMuted }]}>Màu nền đọc nhạc</Text>
-              <View style={styles.chipWrap}>
-                {STAGE_THEME_OPTIONS.map(themeOpt => {
-                  const selected = prefs.stageTheme === themeOpt.id;
-                  return (
-                    <Pressable
-                      key={themeOpt.id}
-                      accessibilityRole="button"
-                      testID={`stage-theme-${themeOpt.id}`}
-                      onPress={() => updatePrefs({ stageTheme: themeOpt.id })}
-                      style={[
-                        styles.chip,
-                        {
-                          backgroundColor: selected
-                            ? sp.chromeButtonActiveBg
-                            : sp.chromeButtonBg,
-                        },
-                      ]}
-                    >
-                      <Text
+                <View style={styles.chipWrap}>
+                  {Array.from({ length: MAX_CAPO_FRET + 1 }, (_, fret) => {
+                    const selected = capoFret === fret;
+                    return (
+                      <Pressable
+                        key={fret}
+                        accessibilityRole="button"
+                        onPress={() => setCapoFret(fret)}
                         style={[
-                          styles.chipText,
+                          styles.chip,
                           {
-                            color: selected ? sp.chromeButtonActiveText : sp.chromeText,
+                            backgroundColor: selected
+                              ? sp.chromeButtonActiveBg
+                              : sp.chromeButtonBg,
                           },
                         ]}
                       >
-                        {themeOpt.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-
-              <Text style={[styles.sectionCaption, { color: sp.chromeMuted }]}>Cỡ khuông nhạc</Text>
-              <View style={styles.chipWrap}>
-                {STAFF_SCALE_OPTIONS.map(opt => {
-                  const selected = displaySettings.staffScale === opt.value;
-                  return (
-                    <Pressable
-                      key={opt.value}
-                      accessibilityRole="button"
-                      onPress={() =>
-                        onChangeDisplaySettings({ ...displaySettings, staffScale: opt.value })
-                      }
-                      style={[
-                        styles.chip,
-                        {
-                          backgroundColor: selected
-                            ? sp.chromeButtonActiveBg
-                            : sp.chromeButtonBg,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          {
-                            color: selected ? sp.chromeButtonActiveText : sp.chromeText,
-                          },
-                        ]}
-                      >
-                        {opt.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-
-              <Text style={[styles.sectionCaption, { color: sp.chromeMuted }]}>Số ô trên một dòng</Text>
-              <View style={styles.chipWrap}>
-                {MEASURES_PER_ROW_OPTIONS.map(opt => {
-                  const selected = displaySettings.measuresPerRow === opt.value;
-                  return (
-                    <Pressable
-                      key={String(opt.value)}
-                      accessibilityRole="button"
-                      onPress={() =>
-                        onChangeDisplaySettings({ ...displaySettings, measuresPerRow: opt.value })
-                      }
-                      style={[
-                        styles.chip,
-                        {
-                          backgroundColor: selected
-                            ? sp.chromeButtonActiveBg
-                            : sp.chromeButtonBg,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          {
-                            color: selected ? sp.chromeButtonActiveText : sp.chromeText,
-                          },
-                        ]}
-                      >
-                        {opt.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-
-              <View style={styles.chipWrap}>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() =>
-                    onChangeDisplaySettings({
-                      ...displaySettings,
-                      showChords: !displaySettings.showChords,
-                    })
-                  }
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: displaySettings.showChords
-                        ? sp.chromeButtonActiveBg
-                        : sp.chromeButtonBg,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.chipText,
-                      {
-                        color: displaySettings.showChords
-                          ? sp.chromeButtonActiveText
-                          : sp.chromeText,
-                      },
-                    ]}
-                  >
-                    {displaySettings.showChords ? '✓ Hợp âm' : 'Hợp âm'}
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() =>
-                    onChangeDisplaySettings({
-                      ...displaySettings,
-                      showLyrics: !displaySettings.showLyrics,
-                    })
-                  }
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: displaySettings.showLyrics
-                        ? sp.chromeButtonActiveBg
-                        : sp.chromeButtonBg,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.chipText,
-                      {
-                        color: displaySettings.showLyrics
-                          ? sp.chromeButtonActiveText
-                          : sp.chromeText,
-                      },
-                    ]}
-                  >
-                    {displaySettings.showLyrics ? '✓ Lời bài hát' : 'Lời bài hát'}
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => updatePrefs({ edgeTapPageTurn: !prefs.edgeTapPageTurn })}
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: prefs.edgeTapPageTurn
-                        ? sp.chromeButtonActiveBg
-                        : sp.chromeButtonBg,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.chipText,
-                      {
-                        color: prefs.edgeTapPageTurn
-                          ? sp.chromeButtonActiveText
-                          : sp.chromeText,
-                      },
-                    ]}
-                  >
-                    {prefs.edgeTapPageTurn ? '✓ Chạm mép lật trang' : 'Chạm mép lật trang'}
-                  </Text>
-                </Pressable>
-              </View>
-
-              <Text style={[styles.helperText, { color: sp.chromeMuted }]}>
-                Màn hình luôn được giữ sáng khi mở chế độ Trình diễn. Chạm vào giữa trang để ẩn
-                hoặc hiện thanh công cụ.
-              </Text>
-            </View>
-          )}
-
-          {activeDrawer === 'queue' && hasMultipleSongs && (
-            <View
-              testID="performance-queue-drawer"
-              style={[
-                styles.drawer,
-                { backgroundColor: sp.chromeBg, borderColor: sp.chromeBorder },
-              ]}
-            >
-              <View style={styles.drawerHeader}>
-                <Text style={[styles.drawerTitle, { color: sp.chromeText }]}>
-                  {queueTitle || 'Danh sách bài'} ({queue.length} bài)
-                </Text>
-                <Pressable onPress={() => setActiveDrawer(null)}>
-                  <Text style={[styles.drawerClose, { color: sp.chromeMuted }]}>Đóng ▾</Text>
-                </Pressable>
-              </View>
-              <ScrollView style={styles.queueScroll} contentContainerStyle={styles.queueList}>
-                {queue.map((item, idx) => {
-                  const isCurrent = idx === safeIndex;
-                  return (
-                    <Pressable
-                      key={`${item.id}-${idx}`}
-                      accessibilityRole="button"
-                      onPress={() => switchSong(idx)}
-                      style={[
-                        styles.queueRow,
-                        {
-                          backgroundColor: isCurrent
-                            ? sp.chromeButtonActiveBg
-                            : sp.chromeButtonBg,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.queueIndex,
-                          {
-                            color: isCurrent ? sp.chromeButtonActiveText : sp.chromeMuted,
-                          },
-                        ]}
-                      >
-                        {idx + 1}.
-                      </Text>
-                      <View style={styles.queueInfo}>
-                        <Text
-                          numberOfLines={1}
-                          style={[
-                            styles.queueRowTitle,
-                            { color: isCurrent ? sp.chromeButtonActiveText : sp.chromeText },
-                          ]}
-                        >
-                          {item.title.trim() || 'Bản nhạc chưa đặt tên'}
-                        </Text>
                         <Text
                           style={[
-                            styles.queueRowMeta,
+                            styles.chipText,
                             {
-                              color: isCurrent ? sp.chromeButtonActiveText : sp.chromeMuted,
-                              opacity: isCurrent ? 0.85 : 1,
+                              color: selected ? sp.chromeButtonActiveText : sp.chromeText,
                             },
                           ]}
                         >
-                          {keyLabel(item.key)} · {item.meter} · {item.measures.length} ô
+                          {fret === 0 ? 'Không' : `Capo ${fret}`}
                         </Text>
-                      </View>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            </View>
-          )}
+                      </Pressable>
+                    );
+                  })}
+                </View>
 
-          {/* Main Compact Bottom Dock */}
-          <View
-            testID="performance-bottom-dock"
-            style={[
-              styles.bottomDock,
-              { backgroundColor: sp.chromeBg, borderTopColor: sp.chromeBorder },
-            ]}
-          >
-            {/* Auto-scroll cluster */}
-            <View style={styles.scrollCluster}>
-              <Pressable
-                accessibilityRole="button"
-                testID="performance-autoscroll-toggle"
-                onPress={() => setAutoScrolling(v => !v)}
+                {capoSuggestions.length > 0 && (
+                  <View style={styles.suggestRow}>
+                    <Text style={[styles.helperText, { color: sp.chromeMuted }]}>
+                      Gợi ý dễ bấm:
+                    </Text>
+                    {capoSuggestions.map(sug => (
+                      <Pressable
+                        key={sug.fret}
+                        accessibilityRole="button"
+                        onPress={() => setCapoFret(sug.fret)}
+                        style={[
+                          styles.suggestChip,
+                          {
+                            backgroundColor:
+                              capoFret === sug.fret ? sp.chromeButtonActiveBg : sp.sectionBg,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.chipText,
+                            {
+                              color:
+                                capoFret === sug.fret
+                                  ? sp.chromeButtonActiveText
+                                  : sp.sectionText,
+                            },
+                          ]}
+                        >
+                          {sug.label}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                )}
+              </View>
+            )}
+
+            {activeDrawer === 'display' && (
+              <View
+                testID="performance-display-drawer"
                 style={[
-                  styles.dockBtn,
-                  {
-                    backgroundColor: autoScrolling
-                      ? sp.chromeButtonActiveBg
-                      : sp.chromeButtonBg,
-                  },
+                  styles.drawer,
+                  { backgroundColor: sp.chromeBg, borderColor: sp.chromeBorder },
                 ]}
               >
-                <Text
-                  style={[
-                    styles.dockBtnText,
-                    {
-                      color: autoScrolling ? sp.chromeButtonActiveText : sp.chromeText,
-                    },
-                  ]}
-                >
-                  {autoScrolling ? '❚❚ Dừng' : '▶ Tự cuộn'}
+                <View style={styles.drawerHeader}>
+                  <Text style={[styles.drawerTitle, { color: sp.chromeText }]}>
+                    Hiển thị sân khấu
+                  </Text>
+                  <Pressable onPress={() => setActiveDrawer(null)} style={styles.drawerCloseBtn}>
+                    <Text style={[styles.drawerClose, { color: sp.chromeMuted }]}>Đóng</Text>
+                    <Ionicons name="chevron-down" size={15} color={sp.chromeMuted} />
+                  </Pressable>
+                </View>
+
+                <Text style={[styles.sectionCaption, { color: sp.chromeMuted }]}>Màu nền đọc nhạc</Text>
+                <View style={styles.chipWrap}>
+                  {STAGE_THEME_OPTIONS.map(themeOpt => {
+                    const selected = prefs.stageTheme === themeOpt.id;
+                    const tint = selected ? sp.chromeButtonActiveText : sp.chromeText;
+                    return (
+                      <Pressable
+                        key={themeOpt.id}
+                        accessibilityRole="button"
+                        testID={`stage-theme-${themeOpt.id}`}
+                        onPress={() => updatePrefs({ stageTheme: themeOpt.id })}
+                        style={[
+                          styles.chip,
+                          {
+                            backgroundColor: selected
+                              ? sp.chromeButtonActiveBg
+                              : sp.chromeButtonBg,
+                          },
+                        ]}
+                      >
+                        <Ionicons name={themeIconName(themeOpt.id)} size={14} color={tint} />
+                        <Text style={[styles.chipText, { color: tint }]}>
+                          {themeOpt.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                <Text style={[styles.sectionCaption, { color: sp.chromeMuted }]}>
+                  Cỡ khuông nhạc & vừa khung
                 </Text>
-              </Pressable>
+                <View style={styles.chipWrap}>
+                  {STAFF_SCALE_OPTIONS.map(opt => {
+                    const selected = displaySettings.staffScale === opt.value;
+                    return (
+                      <Pressable
+                        key={opt.value}
+                        accessibilityRole="button"
+                        testID={`stage-scale-${opt.value}`}
+                        onPress={() =>
+                          onChangeDisplaySettings({ ...displaySettings, staffScale: opt.value })
+                        }
+                        style={[
+                          styles.chip,
+                          {
+                            backgroundColor: selected
+                              ? sp.chromeButtonActiveBg
+                              : sp.chromeButtonBg,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.chipText,
+                            {
+                              color: selected ? sp.chromeButtonActiveText : sp.chromeText,
+                            },
+                          ]}
+                        >
+                          {opt.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
 
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Giảm tốc độ cuộn"
-                disabled={prefs.scrollSpeed <= MIN_SCROLL_SPEED}
-                onPress={() => adjustScrollSpeed(-0.1)}
+                  <Pressable
+                    accessibilityRole="button"
+                    testID="stage-fit-width"
+                    onPress={() =>
+                      onChangeDisplaySettings({
+                        ...displaySettings,
+                        fitToWidth: !displaySettings.fitToWidth,
+                      })
+                    }
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: displaySettings.fitToWidth
+                          ? sp.chromeButtonActiveBg
+                          : sp.chromeButtonBg,
+                      },
+                    ]}
+                  >
+                    <Ionicons
+                      name="scan-outline"
+                      size={14}
+                      color={
+                        displaySettings.fitToWidth ? sp.chromeButtonActiveText : sp.chromeText
+                      }
+                    />
+                    <Text
+                      style={[
+                        styles.chipText,
+                        {
+                          color: displaySettings.fitToWidth
+                            ? sp.chromeButtonActiveText
+                            : sp.chromeText,
+                        },
+                      ]}
+                    >
+                      Vừa màn hình
+                    </Text>
+                  </Pressable>
+                </View>
+
+                <Text style={[styles.sectionCaption, { color: sp.chromeMuted }]}>Số ô trên một dòng</Text>
+                <View style={styles.chipWrap}>
+                  {MEASURES_PER_ROW_OPTIONS.map(opt => {
+                    const selected = displaySettings.measuresPerRow === opt.value;
+                    return (
+                      <Pressable
+                        key={String(opt.value)}
+                        accessibilityRole="button"
+                        onPress={() =>
+                          onChangeDisplaySettings({ ...displaySettings, measuresPerRow: opt.value })
+                        }
+                        style={[
+                          styles.chip,
+                          {
+                            backgroundColor: selected
+                              ? sp.chromeButtonActiveBg
+                              : sp.chromeButtonBg,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.chipText,
+                            {
+                              color: selected ? sp.chromeButtonActiveText : sp.chromeText,
+                            },
+                          ]}
+                        >
+                          {opt.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                <View style={styles.chipWrap}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() =>
+                      onChangeDisplaySettings({
+                        ...displaySettings,
+                        showChords: !displaySettings.showChords,
+                      })
+                    }
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: displaySettings.showChords
+                          ? sp.chromeButtonActiveBg
+                          : sp.chromeButtonBg,
+                      },
+                    ]}
+                  >
+                    {displaySettings.showChords && (
+                      <Ionicons name="checkmark" size={14} color={sp.chromeButtonActiveText} />
+                    )}
+                    <Text
+                      style={[
+                        styles.chipText,
+                        {
+                          color: displaySettings.showChords
+                            ? sp.chromeButtonActiveText
+                            : sp.chromeText,
+                        },
+                      ]}
+                    >
+                      Hợp âm
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() =>
+                      onChangeDisplaySettings({
+                        ...displaySettings,
+                        showLyrics: !displaySettings.showLyrics,
+                      })
+                    }
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: displaySettings.showLyrics
+                          ? sp.chromeButtonActiveBg
+                          : sp.chromeButtonBg,
+                      },
+                    ]}
+                  >
+                    {displaySettings.showLyrics && (
+                      <Ionicons name="checkmark" size={14} color={sp.chromeButtonActiveText} />
+                    )}
+                    <Text
+                      style={[
+                        styles.chipText,
+                        {
+                          color: displaySettings.showLyrics
+                            ? sp.chromeButtonActiveText
+                            : sp.chromeText,
+                        },
+                      ]}
+                    >
+                      Lời bài hát
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => updatePrefs({ edgeTapPageTurn: !prefs.edgeTapPageTurn })}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: prefs.edgeTapPageTurn
+                          ? sp.chromeButtonActiveBg
+                          : sp.chromeButtonBg,
+                      },
+                    ]}
+                  >
+                    <Ionicons
+                      name="hand-left-outline"
+                      size={14}
+                      color={
+                        prefs.edgeTapPageTurn ? sp.chromeButtonActiveText : sp.chromeText
+                      }
+                    />
+                    <Text
+                      style={[
+                        styles.chipText,
+                        {
+                          color: prefs.edgeTapPageTurn
+                            ? sp.chromeButtonActiveText
+                            : sp.chromeText,
+                        },
+                      ]}
+                    >
+                      Chạm mép lật trang
+                    </Text>
+                  </Pressable>
+                </View>
+
+                <Text style={[styles.helperText, { color: sp.chromeMuted }]}>
+                  Màn hình luôn sáng khi trình diễn. Chạm giữa trang để ẩn/hiện thanh công cụ.
+                </Text>
+              </View>
+            )}
+
+            {activeDrawer === 'queue' && hasMultipleSongs && (
+              <View
+                testID="performance-queue-drawer"
                 style={[
-                  styles.speedStepBtn,
-                  { backgroundColor: sp.chromeButtonBg },
-                  prefs.scrollSpeed <= MIN_SCROLL_SPEED && styles.btnDisabled,
+                  styles.drawer,
+                  { backgroundColor: sp.chromeBg, borderColor: sp.chromeBorder },
                 ]}
               >
-                <Text style={[styles.dockBtnText, { color: sp.chromeText }]}>−</Text>
-              </Pressable>
+                <View style={styles.drawerHeader}>
+                  <Text style={[styles.drawerTitle, { color: sp.chromeText }]}>
+                    {queueTitle || 'Danh sách bài'} ({queue.length} bài)
+                  </Text>
+                  <Pressable onPress={() => setActiveDrawer(null)} style={styles.drawerCloseBtn}>
+                    <Text style={[styles.drawerClose, { color: sp.chromeMuted }]}>Đóng</Text>
+                    <Ionicons name="chevron-down" size={15} color={sp.chromeMuted} />
+                  </Pressable>
+                </View>
+                <ScrollView style={styles.queueScroll} contentContainerStyle={styles.queueList}>
+                  {queue.map((item, idx) => {
+                    const isCurrent = idx === safeIndex;
+                    return (
+                      <Pressable
+                        key={`${item.id}-${idx}`}
+                        accessibilityRole="button"
+                        onPress={() => switchSong(idx)}
+                        style={[
+                          styles.queueRow,
+                          {
+                            backgroundColor: isCurrent
+                              ? sp.chromeButtonActiveBg
+                              : sp.chromeButtonBg,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.queueIndex,
+                            {
+                              color: isCurrent ? sp.chromeButtonActiveText : sp.chromeMuted,
+                            },
+                          ]}
+                        >
+                          {idx + 1}.
+                        </Text>
+                        <View style={styles.queueInfo}>
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              styles.queueRowTitle,
+                              { color: isCurrent ? sp.chromeButtonActiveText : sp.chromeText },
+                            ]}
+                          >
+                            {item.title.trim() || 'Bản nhạc chưa đặt tên'}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.queueRowMeta,
+                              {
+                                color: isCurrent ? sp.chromeButtonActiveText : sp.chromeMuted,
+                                opacity: isCurrent ? 0.85 : 1,
+                              },
+                            ]}
+                          >
+                            {keyLabel(item.key)} · {item.meter} · {item.measures.length} ô
+                          </Text>
+                        </View>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+            )}
 
-              <Text style={[styles.speedLabel, { color: sp.chromeMuted }]}>
-                {prefs.scrollSpeed.toFixed(1)}×
-              </Text>
-
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Tăng tốc độ cuộn"
-                disabled={prefs.scrollSpeed >= MAX_SCROLL_SPEED}
-                onPress={() => adjustScrollSpeed(0.1)}
-                style={[
-                  styles.speedStepBtn,
-                  { backgroundColor: sp.chromeButtonBg },
-                  prefs.scrollSpeed >= MAX_SCROLL_SPEED && styles.btnDisabled,
-                ]}
-              >
-                <Text style={[styles.dockBtnText, { color: sp.chromeText }]}>+</Text>
-              </Pressable>
-
-              {scrollProgress > 0.04 && (
+            {/* Main Compact Bottom Dock with Ionicons */}
+            <View
+              testID="performance-bottom-dock"
+              style={[
+                styles.bottomDock,
+                { backgroundColor: sp.chromeBg, borderTopColor: sp.chromeBorder },
+              ]}
+            >
+              {/* Auto-scroll cluster */}
+              <View style={styles.scrollCluster}>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Về đầu trang"
-                  onPress={scrollToTop}
-                  style={[styles.speedStepBtn, { backgroundColor: sp.chromeButtonBg }]}
-                >
-                  <Text style={[styles.dockBtnText, { color: sp.chromeText }]}>↺</Text>
-                </Pressable>
-              )}
-            </View>
-
-            {/* Quick tool pills */}
-            <View style={styles.toolCluster}>
-              <Pressable
-                accessibilityRole="button"
-                testID="performance-tone-btn"
-                onPress={() => toggleDrawer('tone')}
-                style={[
-                  styles.dockBtn,
-                  {
-                    backgroundColor:
-                      activeDrawer === 'tone' || semitones !== 0 || capoFret > 0
-                        ? sp.chromeButtonActiveBg
-                        : sp.chromeButtonBg,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.dockBtnText,
-                    {
-                      color:
-                        activeDrawer === 'tone' || semitones !== 0 || capoFret > 0
-                          ? sp.chromeButtonActiveText
-                          : sp.chromeText,
-                    },
-                  ]}
-                >
-                  {toneButtonLabel}
-                </Text>
-              </Pressable>
-
-              <Pressable
-                accessibilityRole="button"
-                testID="performance-display-btn"
-                onPress={() => toggleDrawer('display')}
-                style={[
-                  styles.dockBtn,
-                  {
-                    backgroundColor:
-                      activeDrawer === 'display'
-                        ? sp.chromeButtonActiveBg
-                        : sp.chromeButtonBg,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.dockBtnText,
-                    {
-                      color:
-                        activeDrawer === 'display'
-                          ? sp.chromeButtonActiveText
-                          : sp.chromeText,
-                    },
-                  ]}
-                >
-                  Hiển thị
-                </Text>
-              </Pressable>
-
-              {hasMultipleSongs && (
-                <Pressable
-                  accessibilityRole="button"
-                  testID="performance-queue-btn"
-                  onPress={() => toggleDrawer('queue')}
+                  accessibilityLabel={autoScrolling ? 'Tạm dừng tự cuộn' : 'Bắt đầu tự cuộn'}
+                  testID="performance-autoscroll-toggle"
+                  onPress={() => setAutoScrolling(v => !v)}
                   style={[
                     styles.dockBtn,
                     {
-                      backgroundColor:
-                        activeDrawer === 'queue'
-                          ? sp.chromeButtonActiveBg
-                          : sp.chromeButtonBg,
+                      backgroundColor: autoScrolling
+                        ? sp.chromeButtonActiveBg
+                        : sp.chromeButtonBg,
                     },
                   ]}
                 >
+                  <Ionicons
+                    name={autoScrolling ? 'pause' : 'play'}
+                    size={15}
+                    color={autoScrolling ? sp.chromeButtonActiveText : sp.chromeText}
+                  />
                   <Text
                     style={[
                       styles.dockBtnText,
                       {
-                        color:
-                          activeDrawer === 'queue'
-                            ? sp.chromeButtonActiveText
-                            : sp.chromeText,
+                        color: autoScrolling ? sp.chromeButtonActiveText : sp.chromeText,
                       },
                     ]}
                   >
-                    Bài ({safeIndex + 1}/{queue.length})
+                    {autoScrolling ? 'Dừng' : 'Tự cuộn'}
                   </Text>
                 </Pressable>
-              )}
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Giảm tốc độ cuộn"
+                  disabled={prefs.scrollSpeed <= MIN_SCROLL_SPEED}
+                  onPress={() => adjustScrollSpeed(-0.1)}
+                  style={[
+                    styles.speedStepBtn,
+                    { backgroundColor: sp.chromeButtonBg },
+                    prefs.scrollSpeed <= MIN_SCROLL_SPEED && styles.btnDisabled,
+                  ]}
+                >
+                  <Ionicons name="remove" size={15} color={sp.chromeText} />
+                </Pressable>
+
+                <Text style={[styles.speedLabel, { color: sp.chromeMuted }]}>
+                  {prefs.scrollSpeed.toFixed(1)}×
+                </Text>
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Tăng tốc độ cuộn"
+                  disabled={prefs.scrollSpeed >= MAX_SCROLL_SPEED}
+                  onPress={() => adjustScrollSpeed(0.1)}
+                  style={[
+                    styles.speedStepBtn,
+                    { backgroundColor: sp.chromeButtonBg },
+                    prefs.scrollSpeed >= MAX_SCROLL_SPEED && styles.btnDisabled,
+                  ]}
+                >
+                  <Ionicons name="add" size={15} color={sp.chromeText} />
+                </Pressable>
+
+                {showBackToTop && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Về đầu trang"
+                    onPress={scrollToTop}
+                    style={[styles.speedStepBtn, { backgroundColor: sp.chromeButtonBg }]}
+                  >
+                    <Ionicons name="arrow-up" size={15} color={sp.chromeText} />
+                  </Pressable>
+                )}
+              </View>
+
+              {/* Quick tool pills */}
+              <View style={styles.toolCluster}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Đổi giọng và Capo"
+                  testID="performance-tone-btn"
+                  onPress={() => toggleDrawer('tone')}
+                  style={[
+                    styles.dockBtn,
+                    {
+                      backgroundColor: toneActive
+                        ? sp.chromeButtonActiveBg
+                        : sp.chromeButtonBg,
+                    },
+                  ]}
+                >
+                  <Ionicons
+                    name="musical-notes-outline"
+                    size={15}
+                    color={toneActive ? sp.chromeButtonActiveText : sp.chromeText}
+                  />
+                  <Text
+                    style={[
+                      styles.dockBtnText,
+                      { color: toneActive ? sp.chromeButtonActiveText : sp.chromeText },
+                    ]}
+                  >
+                    {toneButtonLabel}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Tùy chỉnh hiển thị sân khấu"
+                  testID="performance-display-btn"
+                  onPress={() => toggleDrawer('display')}
+                  style={[
+                    styles.dockBtn,
+                    {
+                      backgroundColor: displayActive
+                        ? sp.chromeButtonActiveBg
+                        : sp.chromeButtonBg,
+                    },
+                  ]}
+                >
+                  <Ionicons
+                    name="options-outline"
+                    size={15}
+                    color={displayActive ? sp.chromeButtonActiveText : sp.chromeText}
+                  />
+                  {(!isCompact || !hasMultipleSongs) && (
+                    <Text
+                      style={[
+                        styles.dockBtnText,
+                        { color: displayActive ? sp.chromeButtonActiveText : sp.chromeText },
+                      ]}
+                    >
+                      Hiển thị
+                    </Text>
+                  )}
+                </Pressable>
+
+                {hasMultipleSongs && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Danh sách bài diễn"
+                    testID="performance-queue-btn"
+                    onPress={() => toggleDrawer('queue')}
+                    style={[
+                      styles.dockBtn,
+                      {
+                        backgroundColor: queueActive
+                          ? sp.chromeButtonActiveBg
+                          : sp.chromeButtonBg,
+                      },
+                    ]}
+                  >
+                    <Ionicons
+                      name="list-outline"
+                      size={15}
+                      color={queueActive ? sp.chromeButtonActiveText : sp.chromeText}
+                    />
+                    <Text
+                      style={[
+                        styles.dockBtnText,
+                        { color: queueActive ? sp.chromeButtonActiveText : sp.chromeText },
+                      ]}
+                    >
+                      {safeIndex + 1}/{queue.length}
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
             </View>
           </View>
-        </View>
-      )}
+        )}
       </View>
     </SafeAreaView>
   );
@@ -1180,13 +1324,13 @@ const styles = StyleSheet.create({
   sheetTapSurface: {
     width: '100%',
     minHeight: 420,
-    gap: 12,
+    gap: 10,
   },
   masthead: {
     alignItems: 'center',
     gap: 4,
-    paddingVertical: 6,
-    paddingHorizontal: 8,
+    paddingVertical: 4,
+    paddingHorizontal: 6,
   },
   queueBadge: {
     fontFamily: fonts.strong,
@@ -1194,7 +1338,7 @@ const styles = StyleSheet.create({
   },
   songTitle: {
     fontFamily: fonts.display,
-    fontSize: 25,
+    fontSize: 23,
     textAlign: 'center',
   },
   metaRow: {
@@ -1207,7 +1351,7 @@ const styles = StyleSheet.create({
   },
   metaChip: {
     fontFamily: fonts.strong,
-    fontSize: 12,
+    fontSize: 11.5,
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: 999,
@@ -1215,7 +1359,7 @@ const styles = StyleSheet.create({
   },
   metaPlain: {
     fontFamily: fonts.body,
-    fontSize: 12.5,
+    fontSize: 12,
   },
   edgeFlash: {
     position: 'absolute',
@@ -1236,11 +1380,14 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: 12,
     bottom: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 999,
     borderWidth: 1,
-    opacity: 0.72,
+    opacity: 0.78,
     zIndex: 20,
   },
   revealPillText: {
@@ -1281,11 +1428,13 @@ const styles = StyleSheet.create({
   },
   chromeBtn: {
     minHeight: 34,
-    paddingHorizontal: 10,
+    paddingHorizontal: 9,
     paddingVertical: 6,
     borderRadius: 10,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 4,
   },
   chromeBtnText: {
     fontFamily: fonts.strong,
@@ -1322,11 +1471,16 @@ const styles = StyleSheet.create({
     fontFamily: fonts.strong,
     fontSize: 14,
   },
+  drawerCloseBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
   drawerClose: {
     fontFamily: fonts.strong,
     fontSize: 12.5,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
   },
   sectionCaption: {
     fontFamily: fonts.strong,
@@ -1341,11 +1495,13 @@ const styles = StyleSheet.create({
   },
   pillBtn: {
     minHeight: 34,
-    paddingHorizontal: 11,
+    paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 10,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 4,
   },
   pillBtnText: {
     fontFamily: fonts.strong,
@@ -1378,8 +1534,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 9,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 5,
   },
   chipText: {
     fontFamily: fonts.strong,
@@ -1436,7 +1594,7 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 6,
     paddingHorizontal: 10,
     paddingVertical: 8,
     borderTopWidth: 1,
@@ -1453,11 +1611,13 @@ const styles = StyleSheet.create({
   },
   dockBtn: {
     minHeight: 34,
-    paddingHorizontal: 10,
+    paddingHorizontal: 9,
     paddingVertical: 6,
     borderRadius: 10,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 5,
   },
   dockBtnText: {
     fontFamily: fonts.strong,
@@ -1466,7 +1626,7 @@ const styles = StyleSheet.create({
   speedStepBtn: {
     minWidth: 30,
     minHeight: 34,
-    paddingHorizontal: 8,
+    paddingHorizontal: 7,
     borderRadius: 9,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1474,7 +1634,7 @@ const styles = StyleSheet.create({
   speedLabel: {
     fontFamily: fonts.strong,
     fontSize: 12,
-    minWidth: 30,
+    minWidth: 28,
     textAlign: 'center',
   },
 });

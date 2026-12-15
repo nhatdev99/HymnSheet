@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Ellipse, G, Line, Path, Rect, Text as SvgText } from 'react-native-svg';
 import {
@@ -181,7 +181,7 @@ export type StaffProps = {
   onPressMeasure?: () => void;
 };
 
-export function Staff({
+export const Staff = memo(function Staff({
   entries,
   meter,
   keySignature,
@@ -226,18 +226,19 @@ export function Staff({
   const pressY = useRef<number | undefined>(undefined);
 
   const scaleRatio = stepPx / 6.0;
-  const staffTop = Math.round(58 * Math.max(0.86, scaleRatio));
+  const isCompactStep = stepPx <= 4.2;
+  const staffTop = Math.round(54 * Math.max(0.68, scaleRatio));
   const staffHeight = 8 * stepPx;
-  const dynamicsY = staffTop + staffHeight + Math.round(18 * scaleRatio);
-  const lyricsTop = dynamicsY + Math.round(15 * scaleRatio);
-  const lyricRowHeight = Math.round(lyricFontSize + 9);
+  const dynamicsY = staffTop + staffHeight + Math.round(16 * Math.max(0.66, scaleRatio));
+  const lyricsTop = dynamicsY + Math.round(13 * Math.max(0.66, scaleRatio));
+  const lyricRowHeight = Math.round(lyricFontSize + (isCompactStep ? 6 : 8.5));
 
   const pitchY = (step: number) => staffTop + (10 - step) * stepPx;
 
   const visibleVerses = showLyrics ? Math.max(1, Math.min(4, verseCount)) : 0;
   const totalHeight = showLyrics
-    ? lyricsTop + visibleVerses * lyricRowHeight + 8
-    : dynamicsY + 14;
+    ? lyricsTop + visibleVerses * lyricRowHeight + 6
+    : dynamicsY + 12;
 
   const fifths = keySignature.fifths;
   const keyAccCount = showKeySignature ? Math.abs(fifths) : 0;
@@ -254,12 +255,12 @@ export function Staff({
       ? Math.round(5.1 * stepPx)
       : Math.round(7.4 * stepPx);
 
-  const clefWidth = showClef ? Math.round(28 * scaleRatio) : 0;
-  const keyStart = leftRepeatOffset + (showClef ? clefWidth + 2 : 5);
-  const keySpacing = Math.round(8.2 * scaleRatio);
-  const keyWidth = keyAccCount > 0 ? keyAccCount * keySpacing + Math.round(4 * scaleRatio) : 0;
+  const clefWidth = showClef ? Math.round((isCompactStep ? 24 : 27) * scaleRatio) : 0;
+  const keyStart = leftRepeatOffset + (showClef ? clefWidth + 1.5 : 4);
+  const keySpacing = Math.round((isCompactStep ? 7.4 : 8.2) * scaleRatio);
+  const keyWidth = keyAccCount > 0 ? keyAccCount * keySpacing + Math.round(3.5 * scaleRatio) : 0;
   const meterStart = keyStart + keyWidth;
-  const meterWidth = showMeter ? Math.round(20 * scaleRatio) : 0;
+  const meterWidth = showMeter ? Math.round((isCompactStep ? 17 : 20) * scaleRatio) : 0;
 
   const effectiveBarlineEnd: BarlineEnd =
     barlineEnd ?? (isLastMeasure ? 'final' : 'single');
@@ -323,7 +324,7 @@ export function Staff({
   const rx = stepPx * 1.02;
   const ry = stepPx * 0.74;
   const stemHeight = Math.round(5.0 * stepPx);
-  const stemStroke = Math.max(1.25, 1.45 * scaleRatio);
+  const stemStroke = Math.max(0.95, 1.38 * scaleRatio);
 
   // Map each beamed entry index to its computed stem geometry
   const beamedStemMap = useMemo(() => {
@@ -1225,7 +1226,10 @@ export function Staff({
                   onPress={() => (onSelectChord ?? onSelect)?.(index)}
                   style={[
                     styles.chordPill,
-                    { left: chordLeft, top: Math.max(14, staffTop - 36) },
+                    {
+                      left: chordLeft,
+                      top: Math.max(11, staffTop - Math.round(31 * Math.max(0.68, scaleRatio))),
+                    },
                     active && { backgroundColor: sp.accentSoft },
                   ]}
                 >
@@ -1273,8 +1277,8 @@ export function Staff({
                 Array.from({ length: visibleVerses }, (_, vIdx) => {
                   const syllable = entry.lyrics?.[vIdx]?.trim();
                   if (!syllable) return null;
-                  const neededW = estimateTextWidth(syllable, lyricFontSize, false) + 4;
-                  const boxWidth = Math.min(width - 2, Math.max(20, neededW));
+                  const neededW = estimateTextWidth(syllable, lyricFontSize, false) + 3;
+                  const boxWidth = Math.min(width - 2, Math.max(16, neededW));
                   const boxLeft = Math.max(1, Math.min(width - boxWidth - 1, x - boxWidth / 2));
                   return (
                     <Pressable
@@ -1297,7 +1301,8 @@ export function Staff({
                           {
                             color: active ? sp.chord : sp.ink,
                             fontSize: lyricFontSize,
-                            lineHeight: Math.round(lyricFontSize + 5),
+                            lineHeight: Math.round(lyricFontSize + 4.5),
+                            letterSpacing: lyricFontSize <= 10 ? -0.2 : 0,
                           },
                           active && styles.lyricTextActive,
                         ]}
@@ -1312,7 +1317,7 @@ export function Staff({
         })}
     </View>
   );
-}
+});
 
 const { ink, accent, accentSoft, muted, gold } = palette;
 
