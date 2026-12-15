@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createScore } from '../../score';
 import {
+  buildCountInBeats,
   buildPlaybackTimeline,
   chordSymbolToMidiNotes,
   expandMeasurePlayOrder,
+  samplePlaybackFrame,
+  scoreHasAnyChords,
 } from '../playback';
 
 test('chordSymbolToMidiNotes voices standard, extended, and slash bass chords cleanly', () => {
@@ -162,4 +165,117 @@ test('accompaniment patterns adapt per instrument (Organ sustained, Piano pulsed
   });
   assert.deepEqual(loopTl.playOrder, [1, 2]);
   assert.equal(loopTl.totalBeats, 6);
+});
+
+test('samplePlaybackFrame interpolates continuous entry progress and tracks active & next chords', () => {
+  const score = createScore({
+    meter: '4/4',
+    measures: [
+      {
+        entries: [
+          { pitch: { step: 0, alter: 0 }, duration: 8, chord: 'C' }, // beats 0..2
+          { pitch: { step: 2, alter: 0 }, duration: 8 }, // beats 2..4
+        ],
+      },
+      {
+        entries: [
+          { pitch: { step: 4, alter: 0 }, duration: 16, chord: 'G7' }, // beats 4..8
+        ],
+      },
+    ],
+  });
+
+  assert.equal(scoreHasAnyChords(score), true);
+  assert.equal(scoreHasAnyChords(createScore({ measures: [{ entries: [{ pitch: { step: 0, alter: 0 }, duration: 16 }] }] })), false);
+
+  const tl = buildPlaybackTimeline(score, { instrument: 'piano' });
+
+  // Beat 1.0 -> halfway through first half-note (measure 0, entry 0), active chord C, next chord G7
+  const f1 = samplePlaybackFrame(tl, 1.0);
+  assert.ok(f1);
+  assert.equal(f1.measureIndex, 0);
+  assert.equal(f1.entryIndex, 0);
+  assert.ok(Math.abs(f1.entryProgress - 0.5) < 1e-4);
+  assert.equal(f1.activeChordSymbol, 'C');
+  assert.equal(f1.activeChordMeasureIndex, 0);
+  assert.equal(f1.activeChordEntryIndex, 0);
+  assert.equal(f1.nextChordSymbol, 'G7');
+
+  // Beat 6.0 -> halfway through whole note in measure 1, active chord G7, next chord null
+  const f2 = samplePlaybackFrame(tl, 6.0);
+  assert.ok(f2);
+  assert.equal(f2.measureIndex, 1);
+  assert.equal(f2.entryIndex, 0);
+  assert.ok(Math.abs(f2.entryProgress - 0.5) < 1e-4);
+  assert.equal(f2.activeChordSymbol, 'G7');
+  assert.equal(f2.nextChordSymbol, null);
+});
+
+test('buildCountInBeats adapts count-in beats cleanly to 4/4, 3/4, 2/4, and 6/8', () => {
+  const c44 = buildCountInBeats('4/4');
+  assert.equal(c44.beats.length, 4);
+  assert.equal(c44.totalBeats, 4);
+  assert.equal(c44.beats[0].accented, true);
+  assert.equal(c44.beats[1].accented, false);
+
+  const c34 = buildCountInBeats('3/4');
+  assert.equal(c34.beats.length, 3);
+  assert.equal(c34.totalBeats, 3);
+
+  const c24 = buildCountInBeats('2/4');
+  assert.equal(c24.beats.length, 2);
+
+  const c68 = buildCountInBeats('6/8');
+  assert.equal(c68.beats.length, 6);
+  assert.equal(c68.totalBeats, 3);
+  assert.equal(c68.beats[0].accented, true);
+  assert.equal(c68.beats[3].accented, true);
+});
+
+test('buildPlaybackTimeline plays exact written staff chords with distinct MIDI voicings and audible velocity', () => {
+  // Parenthesized & minor-major7 chord qualities parse accurately
+  assert.deepEqual(new Set(chordSymbolToMidiNotes('C(add9)').map(m => m % 12)), new Set([0, 4, 7, 2]));
+  assert.deepEqual(new Set(chordSymbolToMidiNotes('Cm(maj7)').map(m => m % 12)), new Set([0, 3, 7, 11]));
+  assert.deepEqual(new Set(chordSymbolToMidiNotes('G(sus4)').map(m => m % 12)), new Set([7, 0, 2]));
+
+  const score = createScore({
+    meter: '4/4',
+    measures: [
+      {
+        entries: [
+          { pitch: { step: 0, alter: 0 }, duration: 8, chord: 'C' },
+          { pitch: { step: 2, alter: 0 }, duration: 8, chord: 'Am' },
+        ],
+      },
+      {
+        entries: [
+          { pitch: { step: 3, alter: 0 }, duration: 8, chord: 'F' },
+          { pitch: { step: 4, alter: 0 }, duration: 8, chord: 'G/B' },
+        ],
+      },
+    ],
+  });
+
+  for (const instrument of ['piano', 'organ', 'guitar'] as const) {
+    const tl = buildPlaybackTimeline(score, { instrument });
+    const chordEvents = tl.events.filter(e => e.kind === 'chord');
+    assert.ok(chordEvents.length >= 4, `expected >= 4 chord events for ${instrument}`);
+
+    // Verify all 4 written chord symbols appear in order with distinct pitch-class sets
+    const bySymbol = new Map<string, Set<number>>();
+    for (const ev of chordEvents) {
+      assert.ok(
+        ev.velocity >= 0.45,
+        `chord velocity for ${instrument} (${ev.symbol}) should be >= 0.45, got ${ev.velocity}`,
+      );
+      if (!bySymbol.has(ev.symbol)) {
+        bySymbol.set(ev.symbol, new Set(ev.midis.map(m => m % 12)));
+      }
+    }
+    assert.deepEqual(Array.from(bySymbol.keys()), ['C', 'Am', 'F', 'G/B']);
+    assert.deepEqual(bySymbol.get('C'), new Set([0, 4, 7]));
+    assert.deepEqual(bySymbol.get('Am'), new Set([9, 0, 4]));
+    assert.deepEqual(bySymbol.get('F'), new Set([5, 9, 0]));
+    assert.deepEqual(bySymbol.get('G/B'), new Set([7, 11, 2]));
+  }
 });

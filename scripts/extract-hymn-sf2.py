@@ -119,6 +119,9 @@ def extract_sf2(src_path, dst_path, wanted_presets, downsample_factor=1, fold_mo
         missing = set(wanted_presets) - found
         raise RuntimeError(f"Missing presets in source SF2: {missing}")
 
+    # Sort presets strictly ascending by (bank, preset) for SoundFont 2.01 / Apple AUSampler compliance
+    selected_presets.sort(key=lambda p: (p[3], p[2]))
+
     # 2. Collect referenced instruments
     used_inst_ids = []
     used_inst_set = set()
@@ -341,7 +344,7 @@ def extract_sf2(src_path, dst_path, wanted_presets, downsample_factor=1, fold_mo
                     amount = inst_remap[amount]
                 new_pgens.append(struct.pack("<HH", oper, amount))
 
-    new_phdrs.append(struct.pack("<20sHHHIII", b"EOP".ljust(20, b"\x00"), 255, 255, len(new_pbags), 0, 0, 0))
+    new_phdrs.append(struct.pack("<20sHHHIII", b"EOP".ljust(20, b"\x00"), 0, 0, len(new_pbags), 0, 0, 0))
     new_pbags.append(struct.pack("<HH", len(new_pgens), len(new_pmods)))
     new_pmods.append(struct.pack("<HHhHH", 0, 0, 0, 0, 0))
     new_pgens.append(struct.pack("<HH", 0, 0))

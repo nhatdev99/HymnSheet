@@ -24,8 +24,10 @@ import {
   MIN_SCROLL_SPEED,
   parseTempoBpm,
   PlaybackCursor,
+  PlaybackFrame,
   PlaybackLoopRange,
   Score,
+  scoreHasAnyChords,
   shortKeyLabel,
   suggestGuitarCapos,
 } from '../score';
@@ -41,9 +43,15 @@ import {
   PerformancePrefs,
   savePerformancePrefs,
 } from '../services/performanceStorage';
-import { clampPlaybackBpm, PlaybackController } from '../services/playbackController';
+import {
+  ActiveChordState,
+  clampPlaybackBpm,
+  CountInState,
+  PlaybackController,
+} from '../services/playbackController';
 import { fonts, SHEET_THEMES, STAGE_THEME_OPTIONS, StageThemeId } from '../theme';
 import { PlaybackBar } from './PlaybackBar';
+import { RunningNotesHandle, RunningNotesView } from './RunningNotesView';
 import { ScoreSheet } from './ScoreSheet';
 
 type DrawerKind = 'tone' | 'display' | 'queue' | 'audio' | null;
@@ -94,14 +102,19 @@ export function PerformanceScreen({
   const [edgeFlash, setEdgeFlash] = useState<'left' | 'right' | null>(null);
   const [prefs, setPrefs] = useState<PerformancePrefs>(DEFAULT_PERFORMANCE_PREFS);
 
-  // Playback state & controller (uses live-transposed soundingScore!)
+  // Playback state & 60fps controller (uses live-transposed soundingScore!)
   const [isPlaying, setIsPlaying] = useState(false);
   const [playingPosition, setPlayingPosition] = useState<PlaybackCursor | null>(null);
+  const [activeChord, setActiveChord] = useState<ActiveChordState | null>(null);
+  const [countInState, setCountInState] = useState<CountInState | null>(null);
   const [playbackBpm, setPlaybackBpm] = useState(84);
   const [loopRange, setLoopRange] = useState<PlaybackLoopRange | null>(null);
 
   // Zero-re-render animated progress bar & non-stuttering auto-scroll refs
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const ribbonRef = useRef<RunningNotesHandle | null>(null);
+  const playheadX = useRef(new Animated.Value(0)).current;
+  const measurePositionsRef = useRef<Record<number, { positions: number[]; width: number }>>({});
   const progressAnim = useRef(new Animated.Value(0)).current;
   const exactScrollYRef = useRef(0);
   const lastDispatchedYRef = useRef(0);
@@ -123,6 +136,23 @@ export function PerformanceScreen({
         if (!playing) lastScrolledRowYRef.current = null;
       },
       onCursorChange: cursor => setPlayingPosition(cursor),
+      onActiveChordChange: chord => setActiveChord(chord),
+      onCountInChange: ci => setCountInState(ci),
+      onFrame: (frame: PlaybackFrame | null) => {
+        ribbonRef.current?.updateFrame(frame);
+        if (!frame) return;
+        const info = measurePositionsRef.current[frame.measureIndex];
+        if (!info || info.width <= 0) return;
+        const { positions, width: barW } = info;
+        if (positions.length === 0 || frame.entryIndex < 0) {
+          playheadX.setValue(Math.max(4, (barW - 8) * frame.entryProgress));
+          return;
+        }
+        const idx = Math.max(0, Math.min(positions.length - 1, frame.entryIndex));
+        const xStart = positions[idx];
+        const xEnd = idx + 1 < positions.length ? positions[idx + 1] : Math.max(xStart + 8, barW - 8);
+        playheadX.setValue(xStart + (xEnd - xStart) * frame.entryProgress);
+      },
     });
   }
 
@@ -157,6 +187,11 @@ export function PerformanceScreen({
     return applyPerformanceTransform(currentScore, semitones, capoFret);
   }, [currentScore, semitones, capoFret]);
 
+  const hasChords = useMemo(
+    () => (transformed ? scoreHasAnyChords(transformed.soundingScore) : false),
+    [transformed],
+  );
+
   const capoSuggestions = useMemo(() => {
     if (!transformed) return [];
     return suggestGuitarCapos(transformed.soundingKey);
@@ -186,6 +221,10 @@ export function PerformanceScreen({
   }, [displaySettings.playbackInstrument]);
 
   useEffect(() => {
+    playbackRef.current?.setPlayMelody(displaySettings.playbackMelody);
+  }, [displaySettings.playbackMelody]);
+
+  useEffect(() => {
     playbackRef.current?.setPlayChords(displaySettings.playbackChords);
   }, [displaySettings.playbackChords]);
 
@@ -197,9 +236,9 @@ export function PerformanceScreen({
     playbackRef.current?.setLoopRange(loopRange);
   }, [loopRange]);
 
-  // Gently follow currently playing system row when playback is active
+  // Gently follow currently playing system row when playback is active (Page mode)
   useEffect(() => {
-    if (!isPlaying || !playingPosition) return;
+    if (!isPlaying || !playingPosition || displaySettings.playbackRunMode === 'ribbon') return;
     const rowY = measureRowYRef.current[playingPosition.measureIndex];
     if (rowY === undefined) return;
     if (lastScrolledRowYRef.current !== null && Math.abs(rowY - lastScrolledRowYRef.current) < 4) {
@@ -212,7 +251,7 @@ export function PerformanceScreen({
     lastDispatchedYRef.current = targetY;
     scrollRef.current?.scrollTo({ y: targetY, animated: true });
     updateProgressBar(targetY, maxScroll);
-  }, [isPlaying, playingPosition]);
+  }, [isPlaying, playingPosition, displaySettings.playbackRunMode]);
 
   function handleTogglePlayback() {
     const ctrl = playbackRef.current;
@@ -227,8 +266,10 @@ export function PerformanceScreen({
       score: transformed.soundingScore,
       bpm: playbackBpm,
       instrument: displaySettings.playbackInstrument,
+      playMelody: displaySettings.playbackMelody,
       playChords: displaySettings.playbackChords,
       playMetronome: displaySettings.playbackMetronome,
+      countIn: displaySettings.playbackCountIn,
       startMeasureIndex: playingPosition?.measureIndex ?? 0,
       loopRange,
     });
@@ -243,8 +284,10 @@ export function PerformanceScreen({
       score: transformed.soundingScore,
       bpm: playbackBpm,
       instrument: displaySettings.playbackInstrument,
+      playMelody: displaySettings.playbackMelody,
       playChords: displaySettings.playbackChords,
       playMetronome: displaySettings.playbackMetronome,
+      countIn: displaySettings.playbackCountIn,
       startMeasureIndex: 0,
       loopRange,
     });
@@ -578,33 +621,82 @@ export function PerformanceScreen({
               </View>
             </View>
 
-            {/* Read-only PDF-fitted elastic vector sheet */}
+            {/* Read-only PDF-fitted sheet OR continuous horizontal Running Notes Ribbon */}
             <View
               style={{ width: '100%' }}
               onLayout={e => {
                 sheetOffsetYRef.current = e.nativeEvent.layout.y;
               }}
             >
-              <ScoreSheet
-                score={transformed.displayScore}
-                viewMode="system"
-                activeMeasure={0}
-                selectedEntry={null}
-                playingPosition={playingPosition}
-                loopRange={loopRange}
-                displaySettings={displaySettings}
-                sheetPalette={sp}
-                fitToWidth={displaySettings.fitToWidth}
-                readOnly
-                onPressMeasureInReadOnly={
-                  isPlaying ? mIdx => playbackRef.current?.seekToMeasure(mIdx) : undefined
-                }
-                onMeasureRowLayout={(indices, y) => {
-                  for (const idx of indices) {
-                    measureRowYRef.current[idx] = y;
-                  }
-                }}
-              />
+              {displaySettings.playbackRunMode === 'ribbon' ? (
+                <RunningNotesView
+                  ref={ribbonRef}
+                  score={transformed.displayScore}
+                  isPlaying={isPlaying}
+                  playMelody={displaySettings.playbackMelody}
+                  playChords={displaySettings.playbackChords}
+                  activeMeasure={playingPosition?.measureIndex ?? 0}
+                  playingPosition={playingPosition}
+                  activeChord={activeChord}
+                  countIn={countInState}
+                  loopRange={loopRange}
+                  displaySettings={displaySettings}
+                  sheetPalette={sp}
+                  onSelectMeasure={mIdx => {
+                    if (isPlaying) playbackRef.current?.seekToMeasure(mIdx);
+                  }}
+                />
+              ) : (
+                <>
+                  {countInState && (
+                    <View
+                      testID="performance-count-in-banner"
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        backgroundColor: sp.keyBadgeBg,
+                        borderColor: sp.chord,
+                        borderWidth: 1,
+                        borderRadius: 10,
+                        paddingVertical: 6,
+                        paddingHorizontal: 14,
+                        marginBottom: 8,
+                        alignSelf: 'center',
+                      }}
+                    >
+                      <Text style={{ color: sp.chord, fontFamily: fonts.strong, fontSize: 14 }}>
+                        Đếm nhịp vào: {countInState.beat} / {countInState.total}
+                      </Text>
+                    </View>
+                  )}
+                  <ScoreSheet
+                    score={transformed.displayScore}
+                    viewMode="system"
+                    activeMeasure={0}
+                    selectedEntry={null}
+                    playingPosition={playingPosition}
+                    playingChord={activeChord}
+                    playheadX={playheadX}
+                    loopRange={loopRange}
+                    displaySettings={displaySettings}
+                    sheetPalette={sp}
+                    fitToWidth={displaySettings.fitToWidth}
+                    readOnly
+                    onPressMeasureInReadOnly={
+                      isPlaying ? mIdx => playbackRef.current?.seekToMeasure(mIdx) : undefined
+                    }
+                    onMeasureRowLayout={(indices, y) => {
+                      for (const idx of indices) {
+                        measureRowYRef.current[idx] = y;
+                      }
+                    }}
+                    onMeasurePositionsLayout={(mIdx, pos, w) => {
+                      measurePositionsRef.current[mIdx] = { positions: pos, width: w };
+                    }}
+                  />
+                </>
+              )}
             </View>
           </Pressable>
         </ScrollView>
@@ -1252,8 +1344,12 @@ export function PerformanceScreen({
                   isPlaying={isPlaying}
                   bpm={playbackBpm}
                   instrument={displaySettings.playbackInstrument}
+                  runMode={displaySettings.playbackRunMode}
+                  playMelody={displaySettings.playbackMelody}
                   playChords={displaySettings.playbackChords}
                   playMetronome={displaySettings.playbackMetronome}
+                  countIn={displaySettings.playbackCountIn}
+                  hasChords={hasChords}
                   activeMeasureIndex={playingPosition?.measureIndex ?? 0}
                   totalMeasures={currentScore.measures.length}
                   loopRange={loopRange}
@@ -1265,6 +1361,15 @@ export function PerformanceScreen({
                   onChangeInstrument={next =>
                     onChangeDisplaySettings({ ...displaySettings, playbackInstrument: next })
                   }
+                  onChangeRunMode={playbackRunMode =>
+                    onChangeDisplaySettings({ ...displaySettings, playbackRunMode })
+                  }
+                  onToggleMelody={() =>
+                    onChangeDisplaySettings({
+                      ...displaySettings,
+                      playbackMelody: !displaySettings.playbackMelody,
+                    })
+                  }
                   onToggleChords={() =>
                     onChangeDisplaySettings({
                       ...displaySettings,
@@ -1275,6 +1380,12 @@ export function PerformanceScreen({
                     onChangeDisplaySettings({
                       ...displaySettings,
                       playbackMetronome: !displaySettings.playbackMetronome,
+                    })
+                  }
+                  onToggleCountIn={() =>
+                    onChangeDisplaySettings({
+                      ...displaySettings,
+                      playbackCountIn: !displaySettings.playbackCountIn,
                     })
                   }
                   onChangeLoopRange={setLoopRange}

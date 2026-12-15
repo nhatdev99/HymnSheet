@@ -6,6 +6,7 @@ import { useFonts } from 'expo-font';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   AppState,
   KeyboardAvoidingView,
   Platform,
@@ -27,6 +28,7 @@ import { LyricsPanel } from './components/LyricsPanel';
 import { NoteInspector } from './components/NoteInspector';
 import { PerformanceScreen } from './components/PerformanceScreen';
 import { PlaybackBar } from './components/PlaybackBar';
+import { RunningNotesHandle, RunningNotesView } from './components/RunningNotesView';
 import { ScanScreen } from './components/ScanScreen';
 import { ScoreSheet, SheetViewMode } from './components/ScoreSheet';
 import { SetlistManager } from './components/SetlistManager';
@@ -35,6 +37,7 @@ import { SymbolPanel } from './components/SymbolPanel';
 import { TransposeBar } from './components/TransposeBar';
 import {
   Accidental,
+  applySuggestedChords,
   BaseDuration,
   canDotDuration,
   createScore,
@@ -48,10 +51,12 @@ import {
   parseTempoBpm,
   Pitch,
   PlaybackCursor,
+  PlaybackFrame,
   PlaybackInstrument,
   PlaybackLoopRange,
   readScores,
   Score,
+  scoreHasAnyChords,
 } from './score';
 import { auditionPitch } from './services/audioEngine';
 import {
@@ -67,7 +72,12 @@ import {
   saveSetlists,
   Setlist,
 } from './services/performanceStorage';
-import { clampPlaybackBpm, PlaybackController } from './services/playbackController';
+import {
+  ActiveChordState,
+  clampPlaybackBpm,
+  CountInState,
+  PlaybackController,
+} from './services/playbackController';
 import { styles } from './styles';
 import { palette } from './theme';
 
@@ -583,17 +593,24 @@ function Editor({
   const [activeVerse, setActiveVerse] = useState(0);
   const [message, setMessage] = useState('');
 
-  // Playback state & controller
+  // Playback state & 60fps controller
   const [isPlaying, setIsPlaying] = useState(false);
   const [playingPosition, setPlayingPosition] = useState<PlaybackCursor | null>(null);
+  const [activeChord, setActiveChord] = useState<ActiveChordState | null>(null);
+  const [countInState, setCountInState] = useState<CountInState | null>(null);
   const [playbackBpm, setPlaybackBpm] = useState<number>(() => parseTempoBpm(score.tempo) ?? 84);
   const [loopRange, setLoopRange] = useState<PlaybackLoopRange | null>(null);
 
   const editorScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const ribbonRef = useRef<RunningNotesHandle | null>(null);
+  const playheadX = useRef(new Animated.Value(0)).current;
+  const measurePositionsRef = useRef<Record<number, { positions: number[]; width: number }>>({});
   const sheetOffsetYRef = useRef(0);
   const measureRowYRef = useRef<Record<number, number>>({});
   const lastScrolledRowYRef = useRef<number | null>(null);
   const playbackRef = useRef<PlaybackController | null>(null);
+
+  const hasChords = scoreHasAnyChords(score);
 
   if (!playbackRef.current) {
     playbackRef.current = new PlaybackController({
@@ -602,6 +619,23 @@ function Editor({
         if (!playing) lastScrolledRowYRef.current = null;
       },
       onCursorChange: cursor => setPlayingPosition(cursor),
+      onActiveChordChange: chord => setActiveChord(chord),
+      onCountInChange: ci => setCountInState(ci),
+      onFrame: (frame: PlaybackFrame | null) => {
+        ribbonRef.current?.updateFrame(frame);
+        if (!frame) return;
+        const info = measurePositionsRef.current[frame.measureIndex];
+        if (!info || info.width <= 0) return;
+        const { positions, width: barW } = info;
+        if (positions.length === 0 || frame.entryIndex < 0) {
+          playheadX.setValue(Math.max(4, (barW - 8) * frame.entryProgress));
+          return;
+        }
+        const idx = Math.max(0, Math.min(positions.length - 1, frame.entryIndex));
+        const xStart = positions[idx];
+        const xEnd = idx + 1 < positions.length ? positions[idx + 1] : Math.max(xStart + 8, barW - 8);
+        playheadX.setValue(xStart + (xEnd - xStart) * frame.entryProgress);
+      },
     });
   }
 
@@ -634,6 +668,10 @@ function Editor({
   }, [displaySettings.playbackInstrument]);
 
   useEffect(() => {
+    playbackRef.current?.setPlayMelody(displaySettings.playbackMelody);
+  }, [displaySettings.playbackMelody]);
+
+  useEffect(() => {
     playbackRef.current?.setPlayChords(displaySettings.playbackChords);
   }, [displaySettings.playbackChords]);
 
@@ -645,9 +683,11 @@ function Editor({
     playbackRef.current?.setLoopRange(loopRange);
   }, [loopRange]);
 
-  // Gently auto-scroll to keep the currently playing system row in view
+  // Gently auto-scroll to keep the currently playing system row in view (Page mode)
   useEffect(() => {
-    if (!isPlaying || !playingPosition || viewMode === 'focus') return;
+    if (!isPlaying || !playingPosition || viewMode === 'focus' || displaySettings.playbackRunMode === 'ribbon') {
+      return;
+    }
     const rowY = measureRowYRef.current[playingPosition.measureIndex];
     if (rowY === undefined) return;
     if (lastScrolledRowYRef.current !== null && Math.abs(rowY - lastScrolledRowYRef.current) < 4) {
@@ -658,7 +698,7 @@ function Editor({
       y: Math.max(0, sheetOffsetYRef.current + rowY - 56),
       animated: true,
     });
-  }, [isPlaying, playingPosition, viewMode]);
+  }, [isPlaying, playingPosition, viewMode, displaySettings.playbackRunMode]);
 
   // Stop audio cleanly on unmount or when app moves to background
   useEffect(() => {
@@ -689,8 +729,10 @@ function Editor({
       score,
       bpm: playbackBpm,
       instrument: displaySettings.playbackInstrument,
+      playMelody: displaySettings.playbackMelody,
       playChords: displaySettings.playbackChords,
       playMetronome: displaySettings.playbackMetronome,
+      countIn: displaySettings.playbackCountIn,
       startMeasureIndex: safeMeasureIndex,
       loopRange,
     });
@@ -703,11 +745,27 @@ function Editor({
       score,
       bpm: playbackBpm,
       instrument: displaySettings.playbackInstrument,
+      playMelody: displaySettings.playbackMelody,
       playChords: displaySettings.playbackChords,
       playMetronome: displaySettings.playbackMetronome,
+      countIn: displaySettings.playbackCountIn,
       startMeasureIndex: 0,
       loopRange,
     });
+  }
+
+  function handleQuickGenerateChords() {
+    const res = applySuggestedChords(score, {
+      style: displaySettings.chordStyle,
+      density: displaySettings.chordDensity,
+      overwriteExisting: false,
+    });
+    if (res.appliedCount > 0) {
+      onChange(res.score);
+      setMessage(`Đã tự tạo ${res.appliedCount} hợp âm đệm cho bản nhạc.`);
+    } else {
+      setMessage('Hãy nhập ít nhất vài nốt giai điệu để tự tạo hợp âm đệm.');
+    }
   }
 
   function handleChangePlaybackInstrument(next: PlaybackInstrument) {
@@ -1089,8 +1147,12 @@ function Editor({
             isPlaying={isPlaying}
             bpm={playbackBpm}
             instrument={displaySettings.playbackInstrument}
+            runMode={displaySettings.playbackRunMode}
+            playMelody={displaySettings.playbackMelody}
             playChords={displaySettings.playbackChords}
             playMetronome={displaySettings.playbackMetronome}
+            countIn={displaySettings.playbackCountIn}
+            hasChords={hasChords}
             tapAudition={displaySettings.playbackTapAudition}
             showTapAuditionToggle
             activeMeasureIndex={safeMeasureIndex}
@@ -1100,6 +1162,15 @@ function Editor({
             onPlayFromStart={handlePlayFromStart}
             onChangeBpm={next => setPlaybackBpm(clampPlaybackBpm(next))}
             onChangeInstrument={handleChangePlaybackInstrument}
+            onChangeRunMode={playbackRunMode =>
+              onChangeDisplaySettings({ ...displaySettings, playbackRunMode })
+            }
+            onToggleMelody={() =>
+              onChangeDisplaySettings({
+                ...displaySettings,
+                playbackMelody: !displaySettings.playbackMelody,
+              })
+            }
             onToggleChords={() =>
               onChangeDisplaySettings({
                 ...displaySettings,
@@ -1112,6 +1183,12 @@ function Editor({
                 playbackMetronome: !displaySettings.playbackMetronome,
               })
             }
+            onToggleCountIn={() =>
+              onChangeDisplaySettings({
+                ...displaySettings,
+                playbackCountIn: !displaySettings.playbackCountIn,
+              })
+            }
             onToggleTapAudition={() =>
               onChangeDisplaySettings({
                 ...displaySettings,
@@ -1119,6 +1196,7 @@ function Editor({
               })
             }
             onChangeLoopRange={setLoopRange}
+            onQuickGenerateChords={handleQuickGenerateChords}
           />
 
           <View
@@ -1130,7 +1208,7 @@ function Editor({
             <View style={[styles.scorePanel, wide && styles.scorePanelWide]}>
               <View style={styles.panelHeader}>
                 <Text accessibilityRole="header" style={styles.editorSectionTitle}>
-                  Khuông nhạc
+                  {displaySettings.playbackRunMode === 'ribbon' ? 'Băng chạy nốt' : 'Khuông nhạc'}
                 </Text>
                 <View style={styles.panelHeaderActions}>
                   <Button
@@ -1142,36 +1220,84 @@ function Editor({
                     compact
                     onPress={onOpenDisplaySettings}
                   />
-                  <Button
-                    label={viewMode === 'system' ? 'Phóng to 1 ô' : 'Khuông nối tiếp'}
-                    compact
-                    selected={viewMode === 'focus'}
-                    onPress={() => setViewMode(m => (m === 'system' ? 'focus' : 'system'))}
-                  />
+                  {displaySettings.playbackRunMode === 'page' && (
+                    <Button
+                      label={viewMode === 'system' ? 'Phóng to 1 ô' : 'Khuông nối tiếp'}
+                      compact
+                      selected={viewMode === 'focus'}
+                      onPress={() => setViewMode(m => (m === 'system' ? 'focus' : 'system'))}
+                    />
+                  )}
                   <Button label="+ Quét nối trang" compact onPress={onOpenScan} />
                   <Button label="+ Ô nhịp" tone="primary" compact onPress={addMeasure} />
                 </View>
               </View>
 
-              <ScoreSheet
-                score={score}
-                viewMode={viewMode}
-                activeMeasure={safeMeasureIndex}
-                selectedEntry={entryIndex}
-                playingPosition={playingPosition}
-                loopRange={loopRange}
-                activeVerse={activeTab === 'lyrics' ? activeVerse : undefined}
-                displaySettings={displaySettings}
-                onSelectMeasure={selectMeasure}
-                onSelectEntry={selectPosition}
-                onSelectChord={selectChordPosition}
-                onAddNote={(mIdx, pitch) => putEntryAtMeasure(mIdx, pitch)}
-                onMeasureRowLayout={(indices, y) => {
-                  for (const idx of indices) {
-                    measureRowYRef.current[idx] = y;
-                  }
-                }}
-              />
+              {displaySettings.playbackRunMode === 'ribbon' ? (
+                <RunningNotesView
+                  ref={ribbonRef}
+                  score={score}
+                  isPlaying={isPlaying}
+                  playMelody={displaySettings.playbackMelody}
+                  playChords={displaySettings.playbackChords}
+                  activeMeasure={safeMeasureIndex}
+                  playingPosition={playingPosition}
+                  activeChord={activeChord}
+                  countIn={countInState}
+                  loopRange={loopRange}
+                  displaySettings={displaySettings}
+                  onSelectMeasure={selectMeasure}
+                  onQuickGenerateChords={handleQuickGenerateChords}
+                />
+              ) : (
+                <>
+                  {countInState && (
+                    <View
+                      testID="page-count-in-banner"
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 8,
+                        backgroundColor: palette.accentSoft,
+                        borderColor: palette.accent,
+                        borderWidth: 1,
+                        borderRadius: 10,
+                        paddingVertical: 6,
+                        paddingHorizontal: 12,
+                      }}
+                    >
+                      <Text style={{ color: palette.accent, fontWeight: '700', fontSize: 13 }}>
+                        Đếm nhịp vào: {countInState.beat} / {countInState.total}
+                      </Text>
+                    </View>
+                  )}
+                  <ScoreSheet
+                    score={score}
+                    viewMode={viewMode}
+                    activeMeasure={safeMeasureIndex}
+                    selectedEntry={entryIndex}
+                    playingPosition={playingPosition}
+                    playingChord={activeChord}
+                    playheadX={playheadX}
+                    loopRange={loopRange}
+                    activeVerse={activeTab === 'lyrics' ? activeVerse : undefined}
+                    displaySettings={displaySettings}
+                    onSelectMeasure={selectMeasure}
+                    onSelectEntry={selectPosition}
+                    onSelectChord={selectChordPosition}
+                    onAddNote={(mIdx, pitch) => putEntryAtMeasure(mIdx, pitch)}
+                    onMeasureRowLayout={(indices, y) => {
+                      for (const idx of indices) {
+                        measureRowYRef.current[idx] = y;
+                      }
+                    }}
+                    onMeasurePositionsLayout={(mIdx, pos, w) => {
+                      measurePositionsRef.current[mIdx] = { positions: pos, width: w };
+                    }}
+                  />
+                </>
+              )}
 
               {message ? (
                 <View accessibilityLiveRegion="polite" style={styles.feedback}>

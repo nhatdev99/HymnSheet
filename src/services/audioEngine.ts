@@ -101,7 +101,7 @@ function playWebSynthNote(
   const startAt = ctx.currentTime + Math.max(0, delayMs) / 1000;
   const durSec = Math.max(0.06, Math.min(10, durationMs / 1000));
   const freq = midiToFreq(Math.max(21, Math.min(108, midi)));
-  const gainScale = isChord ? 0.24 : 0.44;
+  const gainScale = isChord ? 0.30 : 0.44;
   const peakGain = Math.max(0.03, Math.min(0.8, velocity * gainScale));
 
   const voiceGain = ctx.createGain();

@@ -1,7 +1,11 @@
 import {
+  buildCountInBeats,
   buildPlaybackTimeline,
+  CountInBeat,
   PlaybackCursor,
+  PlaybackFrame,
   PlaybackTimeline,
+  samplePlaybackFrame,
 } from '../music/playback';
 import type { PlaybackInstrument, PlaybackLoopRange, Score } from '../music/types';
 import {
@@ -15,17 +19,35 @@ import {
 export const MIN_PLAYBACK_BPM = 40;
 export const MAX_PLAYBACK_BPM = 200;
 
+export type CountInState = {
+  beat: number;
+  total: number;
+};
+
+export type ActiveChordState = {
+  symbol: string | null;
+  measureIndex: number | null;
+  entryIndex: number | null;
+  nextSymbol: string | null;
+};
+
 export type PlaybackStatusCallbacks = {
   onStateChange?: (playing: boolean) => void;
   onCursorChange?: (cursor: PlaybackCursor | null) => void;
+  onActiveChordChange?: (chord: ActiveChordState | null) => void;
+  onCountInChange?: (countIn: CountInState | null) => void;
+  /** High-frequency 60fps frame callback (drives Animated.Value playhead & ribbon without React re-renders) */
+  onFrame?: (frame: PlaybackFrame | null) => void;
 };
 
 export type StartPlaybackConfig = {
   score: Score;
   bpm: number;
   instrument: PlaybackInstrument;
+  playMelody?: boolean;
   playChords: boolean;
   playMetronome: boolean;
+  countIn?: boolean;
   startMeasureIndex?: number;
   loopRange?: PlaybackLoopRange | null;
 };
@@ -41,13 +63,13 @@ export function clampPlaybackBpm(bpm: number): number {
 }
 
 /**
- * Real-time drift-free music playback controller supporting:
- * - Live tempo changes (40–200 BPM) without stopping
- * - Instant instrument switching (Piano / Organ / Guitar) with re-realized accompaniment
- * - Instant chord & metronome toggling
- * - Instant touch-to-seek (`seekToMeasure`)
- * - Seamless A–B measure range looping
- * - Live score updates (e.g. semitone transposition in Performance mode)
+ * Real-time drift-free 60fps music playback controller supporting:
+ * - Live tempo changes (40–200) without stopping
+ * - Instant instrument switching (Piano / Organ / Guitar)
+ * - Independent Melody / Chord Accompaniment / Metronome toggles (supports karaoke accompaniment-only mode!)
+ * - Optional 1-bar visual & audio Count-In (`1 · 2 · 3 · 4`)
+ * - Smooth 60fps `onFrame` callbacks for continuous playhead & horizontal scrolling note ribbon
+ * - Instant touch-to-seek (`seekToMeasure`) and seamless A–B measure range looping
  */
 export class PlaybackController {
   private score: Score | null = null;
@@ -55,6 +77,7 @@ export class PlaybackController {
   private playing = false;
   private bpm = 84;
   private instrument: PlaybackInstrument = 'piano';
+  private playMelody = true;
   private playChords = true;
   private playMetronome = false;
   private loopRange: PlaybackLoopRange | null = null;
@@ -63,7 +86,18 @@ export class PlaybackController {
   private eventIndex = 0;
   private lastTickMs = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private rafId: number | null = null;
+
+  // Count-in phase state
+  private inCountIn = false;
+  private countInBeat = 0;
+  private countInTotalBeats = 0;
+  private countInEvents: CountInBeat[] = [];
+  private countInIndex = 0;
+  private pendingStartBeat = 0;
+
   private lastCursor: PlaybackCursor | null = null;
+  private lastChordKey = '';
   private callbacks: PlaybackStatusCallbacks;
 
   constructor(callbacks: PlaybackStatusCallbacks = {}) {
@@ -74,19 +108,23 @@ export class PlaybackController {
     return this.playing;
   }
 
+  public getTimeline(): PlaybackTimeline | null {
+    return this.timeline;
+  }
+
   public start(config: StartPlaybackConfig): void {
     this.stop(false);
 
     this.score = config.score;
     this.bpm = clampPlaybackBpm(config.bpm);
     this.instrument = config.instrument;
+    this.playMelody = config.playMelody ?? true;
     this.playChords = config.playChords;
     this.playMetronome = config.playMetronome;
     this.loopRange = config.loopRange ?? null;
 
     warmUpAudio(this.instrument);
 
-    // Build full timeline (or loop range timeline) so touch-to-seek can jump to any measure cleanly!
     const tl = buildPlaybackTimeline(this.score, {
       instrument: this.instrument,
       loopRange: this.loopRange,
@@ -95,6 +133,9 @@ export class PlaybackController {
     if (tl.totalBeats <= 0 || tl.events.length === 0) {
       this.callbacks.onStateChange?.(false);
       this.callbacks.onCursorChange?.(null);
+      this.callbacks.onActiveChordChange?.(null);
+      this.callbacks.onCountInChange?.(null);
+      this.callbacks.onFrame?.(null);
       return;
     }
 
@@ -108,16 +149,41 @@ export class PlaybackController {
       }
     }
 
-    this.currentBeat = initialBeat;
-    this.eventIndex = this.findEventIndexAtBeat(tl, initialBeat);
     this.playing = true;
     this.lastTickMs = nowMs();
     this.lastCursor = null;
-
+    this.lastChordKey = '';
     this.callbacks.onStateChange?.(true);
-    this.fireDueEvents(this.currentBeat);
 
-    this.timer = setInterval(() => this.tick(), 18);
+    if (config.countIn) {
+      const ci = buildCountInBeats(this.score.meter);
+      this.inCountIn = true;
+      this.countInBeat = 0;
+      this.countInTotalBeats = ci.totalBeats;
+      this.countInEvents = ci.beats;
+      this.countInIndex = 0;
+      this.pendingStartBeat = initialBeat;
+      this.currentBeat = initialBeat;
+      this.eventIndex = this.findEventIndexAtBeat(tl, initialBeat);
+
+      // Position playhead cleanly at the starting note during count-in so singer sees beat 1 clearly
+      const previewFrame = samplePlaybackFrame(tl, initialBeat);
+      this.callbacks.onFrame?.(previewFrame);
+      if (previewFrame) {
+        this.emitChordIfChanged(previewFrame);
+      }
+      this.fireDueCountIn(0);
+    } else {
+      this.inCountIn = false;
+      this.callbacks.onCountInChange?.(null);
+      this.currentBeat = initialBeat;
+      this.eventIndex = this.findEventIndexAtBeat(tl, initialBeat);
+      this.fireDueEvents(this.currentBeat);
+      this.emitFrame(this.currentBeat);
+    }
+
+    this.timer = setInterval(() => this.tickAudio(), 16);
+    this.startFrameLoop();
   }
 
   public stop(notify = true): void {
@@ -125,18 +191,31 @@ export class PlaybackController {
       clearInterval(this.timer);
       this.timer = null;
     }
+    if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
     const wasPlaying = this.playing;
     this.playing = false;
+    this.inCountIn = false;
     this.lastCursor = null;
+    this.lastChordKey = '';
     stopAllAudio();
     if (notify && wasPlaying) {
+      this.callbacks.onCountInChange?.(null);
       this.callbacks.onCursorChange?.(null);
+      this.callbacks.onActiveChordChange?.(null);
+      this.callbacks.onFrame?.(null);
       this.callbacks.onStateChange?.(false);
     }
   }
 
   public setBpm(nextBpm: number): void {
     this.bpm = clampPlaybackBpm(nextBpm);
+  }
+
+  public setPlayMelody(enabled: boolean): void {
+    this.playMelody = enabled;
   }
 
   public setPlayChords(enabled: boolean): void {
@@ -160,6 +239,9 @@ export class PlaybackController {
     this.loopRange = nextRange;
     if (!this.playing || !this.score) return;
     stopAllAudio();
+    this.inCountIn = false;
+    this.callbacks.onCountInChange?.(null);
+
     const tl = buildPlaybackTimeline(this.score, {
       instrument: this.instrument,
       loopRange: this.loopRange,
@@ -170,7 +252,6 @@ export class PlaybackController {
       return;
     }
     this.timeline = tl;
-    // Keep position if inside new loop range, otherwise jump cleanly to start of loop
     const curMeasure = this.lastCursor?.measureIndex;
     const mapped = curMeasure !== undefined ? tl.measureStartBeats[curMeasure] : undefined;
     if (mapped !== undefined && this.currentBeat < tl.totalBeats) {
@@ -180,13 +261,10 @@ export class PlaybackController {
       this.eventIndex = 0;
       this.lastTickMs = nowMs();
       this.fireDueEvents(0);
+      this.emitFrame(0);
     }
   }
 
-  /**
-   * Updates the underlying score while playing (e.g. live transposition ±½ in PerformanceScreen)
-   * without stopping playback.
-   */
   public updateScore(nextScore: Score): void {
     this.score = nextScore;
     if (this.playing) {
@@ -195,20 +273,21 @@ export class PlaybackController {
     }
   }
 
-  /**
-   * Instantly jumps playback to the given measure index (touch-to-seek while playing).
-   */
   public seekToMeasure(measureIndex: number): boolean {
     if (!this.playing || !this.timeline) return false;
     const targetBeat = this.timeline.measureStartBeats[measureIndex];
     if (targetBeat === undefined) return false;
 
     stopAllAudio();
+    this.inCountIn = false;
+    this.callbacks.onCountInChange?.(null);
     this.currentBeat = targetBeat;
     this.eventIndex = this.findEventIndexAtBeat(this.timeline, targetBeat);
     this.lastTickMs = nowMs();
     this.lastCursor = null;
+    this.lastChordKey = '';
     this.fireDueEvents(this.currentBeat);
+    this.emitFrame(this.currentBeat);
     return true;
   }
 
@@ -226,6 +305,7 @@ export class PlaybackController {
     this.timeline = tl;
     this.currentBeat = Math.min(this.currentBeat, Math.max(0, tl.totalBeats - 0.01));
     this.eventIndex = this.findEventIndexAtBeat(tl, this.currentBeat);
+    this.emitFrame(this.currentBeat);
   }
 
   private findEventIndexAtBeat(tl: PlaybackTimeline, beat: number): number {
@@ -237,32 +317,111 @@ export class PlaybackController {
     return idx;
   }
 
-  private tick(): void {
+  private startFrameLoop(): void {
+    if (typeof requestAnimationFrame !== 'function') return;
+    const loop = () => {
+      if (!this.playing || !this.timeline) {
+        this.rafId = null;
+        return;
+      }
+      if (!this.inCountIn) {
+        const dtSec = Math.max(0, Math.min(0.05, (nowMs() - this.lastTickMs) / 1000));
+        const interpolatedBeat = this.currentBeat + dtSec * (this.bpm / 60);
+        this.emitFrame(interpolatedBeat);
+      }
+      this.rafId = requestAnimationFrame(loop);
+    };
+    this.rafId = requestAnimationFrame(loop);
+  }
+
+  private emitChordIfChanged(frame: PlaybackFrame): void {
+    const key = `${frame.activeChordSymbol ?? ''}|${frame.activeChordMeasureIndex ?? -1}|${frame.activeChordEntryIndex ?? -1}|${frame.nextChordSymbol ?? ''}`;
+    if (key === this.lastChordKey) return;
+    this.lastChordKey = key;
+    this.callbacks.onActiveChordChange?.({
+      symbol: frame.activeChordSymbol,
+      measureIndex: frame.activeChordMeasureIndex,
+      entryIndex: frame.activeChordEntryIndex,
+      nextSymbol: frame.nextChordSymbol,
+    });
+  }
+
+  private emitFrame(beat: number): void {
+    if (!this.timeline) return;
+    const frame = samplePlaybackFrame(this.timeline, beat);
+    this.callbacks.onFrame?.(frame);
+    if (frame) {
+      this.emitChordIfChanged(frame);
+    }
+  }
+
+  private fireDueCountIn(ciBeat: number): void {
+    const eps = 0.012;
+    const total = this.countInEvents.length;
+    while (
+      this.countInIndex < total &&
+      this.countInEvents[this.countInIndex].beatOffset <= ciBeat + eps
+    ) {
+      const item = this.countInEvents[this.countInIndex];
+      this.countInIndex++;
+      playMetronomeClick(item.accented);
+      this.callbacks.onCountInChange?.({ beat: item.label, total });
+    }
+  }
+
+  private tickAudio(): void {
     if (!this.playing || !this.timeline) return;
 
     const now = nowMs();
     const dtSec = Math.max(0, Math.min(0.15, (now - this.lastTickMs) / 1000));
     this.lastTickMs = now;
+    const deltaBeats = dtSec * (this.bpm / 60);
 
-    this.currentBeat += dtSec * (this.bpm / 60);
+    // Handle 1-measure count-in before starting score playback
+    if (this.inCountIn) {
+      this.countInBeat += deltaBeats;
+      this.fireDueCountIn(this.countInBeat);
+      if (this.countInBeat >= this.countInTotalBeats - 0.008) {
+        const overflow = Math.max(0, this.countInBeat - this.countInTotalBeats);
+        this.inCountIn = false;
+        this.callbacks.onCountInChange?.(null);
+        this.currentBeat = this.pendingStartBeat + overflow;
+        this.fireDueEvents(this.currentBeat);
+        this.emitFrame(this.currentBeat);
+      }
+      return;
+    }
+
+    this.currentBeat += deltaBeats;
     this.fireDueEvents(this.currentBeat);
+    if (typeof requestAnimationFrame !== 'function') {
+      this.emitFrame(this.currentBeat);
+    }
 
     if (this.currentBeat >= this.timeline.totalBeats + 0.05) {
       if (this.loopRange) {
-        // Seamless A-B section repeat!
         this.currentBeat = 0;
         this.eventIndex = 0;
         this.lastCursor = null;
+        this.lastChordKey = '';
         this.fireDueEvents(0);
+        this.emitFrame(0);
       } else {
-        // Let final chord/note ring briefly, then cleanly reset UI state without cutting decay abruptly
         if (this.timer !== null) {
           clearInterval(this.timer);
           this.timer = null;
         }
+        if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(this.rafId);
+          this.rafId = null;
+        }
         this.playing = false;
         this.lastCursor = null;
+        this.lastChordKey = '';
+        this.callbacks.onCountInChange?.(null);
         this.callbacks.onCursorChange?.(null);
+        this.callbacks.onActiveChordChange?.(null);
+        this.callbacks.onFrame?.(null);
         this.callbacks.onStateChange?.(false);
       }
     }
@@ -289,7 +448,9 @@ export class PlaybackController {
           this.callbacks.onCursorChange?.(this.lastCursor);
         }
       } else if (ev.kind === 'melody') {
-        playMelodyNote(ev.midi, ev.velocity, this.instrument, ev.durationBeats * msPerBeat);
+        if (this.playMelody) {
+          playMelodyNote(ev.midi, ev.velocity, this.instrument, ev.durationBeats * msPerBeat);
+        }
       } else if (ev.kind === 'chord') {
         if (this.playChords) {
           playAccompanimentChord(

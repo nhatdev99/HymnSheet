@@ -1,5 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import {
+  Animated,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from 'react-native';
 import {
   BarlineEnd,
   computeHairpinSpans,
@@ -33,6 +41,8 @@ type Props = {
   activeMeasure: number;
   selectedEntry: number | null;
   playingPosition?: PlaybackCursor | null;
+  playingChord?: { measureIndex: number | null; entryIndex: number | null } | null;
+  playheadX?: Animated.Value;
   loopRange?: PlaybackLoopRange | null;
   activeVerse?: number;
   displaySettings?: DisplaySettings;
@@ -45,6 +55,7 @@ type Props = {
   onAddNote?: (measureIndex: number, pitch: Pitch) => void;
   onPressMeasureInReadOnly?: (measureIndex: number) => void;
   onMeasureRowLayout?: (measureIndices: number[], y: number, height: number) => void;
+  onMeasurePositionsLayout?: (measureIndex: number, positions: number[], width: number) => void;
 };
 
 function computeMeasureDerivedProps(score: Score, mIdx: number) {
@@ -95,6 +106,8 @@ export const ScoreSheet = React.memo(function ScoreSheet({
   activeMeasure,
   selectedEntry,
   playingPosition = null,
+  playingChord = null,
+  playheadX,
   loopRange = null,
   activeVerse,
   displaySettings = DEFAULT_DISPLAY_SETTINGS,
@@ -107,6 +120,7 @@ export const ScoreSheet = React.memo(function ScoreSheet({
   onAddNote,
   onPressMeasureInReadOnly,
   onMeasureRowLayout,
+  onMeasurePositionsLayout,
 }: Props) {
   const { width: windowWidth } = useWindowDimensions();
   const [containerWidth, setContainerWidth] = useState(0);
@@ -184,6 +198,16 @@ export const ScoreSheet = React.memo(function ScoreSheet({
               ? playingPosition.entryIndex
               : null
           }
+          playingChordEntry={
+            playingChord && playingChord.measureIndex === activeMeasure
+              ? playingChord.entryIndex
+              : null
+          }
+          playheadX={
+            playingPosition && playingPosition.measureIndex === activeMeasure
+              ? playheadX
+              : undefined
+          }
           activeVerse={activeVerse}
           musicFont={musicFont}
           stepPx={focusStep}
@@ -212,6 +236,11 @@ export const ScoreSheet = React.memo(function ScoreSheet({
           onAdd={pitch => onAddNote?.(activeMeasure, pitch)}
           onSelect={entryIdx => onSelectEntry?.(activeMeasure, entryIdx)}
           onSelectChord={entryIdx => onSelectChord?.(activeMeasure, entryIdx)}
+          onPositionsLayout={
+            onMeasurePositionsLayout
+              ? (pos, w) => onMeasurePositionsLayout(activeMeasure, pos, w)
+              : undefined
+          }
         />
       </View>
     );
@@ -329,6 +358,12 @@ export const ScoreSheet = React.memo(function ScoreSheet({
                   verseCount={score.verseCount}
                   selectedEntry={isActive ? selectedEntry : null}
                   playingEntry={isPlayingMeasure ? playingPosition.entryIndex : null}
+                  playingChordEntry={
+                    playingChord && playingChord.measureIndex === mIdx
+                      ? playingChord.entryIndex
+                      : null
+                  }
+                  playheadX={isPlayingMeasure ? playheadX : undefined}
                   activeVerse={activeVerse}
                   musicFont={musicFont}
                   stepPx={packed.stepPx}
@@ -377,6 +412,11 @@ export const ScoreSheet = React.memo(function ScoreSheet({
                         ? () => onPressMeasureInReadOnly(mIdx)
                         : undefined
                       : () => onSelectMeasure?.(mIdx)
+                  }
+                  onPositionsLayout={
+                    onMeasurePositionsLayout
+                      ? (pos, w) => onMeasurePositionsLayout(mIdx, pos, w)
+                      : undefined
                   }
                 />
               </Pressable>

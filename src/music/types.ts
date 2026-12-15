@@ -129,6 +129,8 @@ export type ChordSuggestion = {
 
 export type PlaybackInstrument = 'piano' | 'organ' | 'guitar';
 
+export type PlaybackRunMode = 'page' | 'ribbon';
+
 export type PlaybackLoopRange = {
   startMeasure: number;
   endMeasure: number;

@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import type { PlaybackInstrument, PlaybackLoopRange } from '../score';
+import type { PlaybackInstrument, PlaybackLoopRange, PlaybackRunMode } from '../score';
 import { MAX_PLAYBACK_BPM, MIN_PLAYBACK_BPM } from '../services/playbackController';
 import { fonts, palette as p, SheetPalette } from '../theme';
 
@@ -9,8 +9,12 @@ type Props = {
   isPlaying: boolean;
   bpm: number;
   instrument: PlaybackInstrument;
+  runMode: PlaybackRunMode;
+  playMelody: boolean;
   playChords: boolean;
   playMetronome: boolean;
+  countIn: boolean;
+  hasChords: boolean;
   tapAudition?: boolean;
   showTapAuditionToggle?: boolean;
   activeMeasureIndex: number;
@@ -24,10 +28,14 @@ type Props = {
   onPlayFromStart: () => void;
   onChangeBpm: (next: number) => void;
   onChangeInstrument: (next: PlaybackInstrument) => void;
+  onChangeRunMode: (next: PlaybackRunMode) => void;
+  onToggleMelody: () => void;
   onToggleChords: () => void;
   onToggleMetronome: () => void;
+  onToggleCountIn: () => void;
   onToggleTapAudition?: () => void;
   onChangeLoopRange: (next: PlaybackLoopRange | null) => void;
+  onQuickGenerateChords?: () => void;
 };
 
 const INSTRUMENTS: readonly { id: PlaybackInstrument; label: string }[] = [
@@ -40,8 +48,12 @@ export function PlaybackBar({
   isPlaying,
   bpm,
   instrument,
+  runMode,
+  playMelody,
   playChords,
   playMetronome,
+  countIn,
+  hasChords,
   tapAudition = true,
   showTapAuditionToggle = false,
   activeMeasureIndex,
@@ -53,10 +65,14 @@ export function PlaybackBar({
   onPlayFromStart,
   onChangeBpm,
   onChangeInstrument,
+  onChangeRunMode,
+  onToggleMelody,
   onToggleChords,
   onToggleMetronome,
+  onToggleCountIn,
   onToggleTapAudition,
   onChangeLoopRange,
+  onQuickGenerateChords,
 }: Props) {
   const [expanded, setExpanded] = useState(alwaysExpanded);
   const showOptions = alwaysExpanded || expanded;
@@ -73,7 +89,8 @@ export function PlaybackBar({
   const primaryBg = stagePalette ? stagePalette.chromeButtonActiveBg : p.accent;
   const primaryText = stagePalette ? stagePalette.chromeButtonActiveText : '#ffffff';
 
-  const hasExtraActive = playMetronome || loopRange !== null;
+  const isRibbon = runMode === 'ribbon';
+  const hasExtraActive = playMetronome || !playMelody || loopRange !== null;
   const maxIdx = Math.max(0, totalMeasures - 1);
 
   function handleStartQuickLoop() {
@@ -113,7 +130,7 @@ export function PlaybackBar({
         <Pressable
           testID="playback-toggle-btn"
           accessibilityRole="button"
-          accessibilityLabel={isPlaying ? 'Dừng nghe thử' : 'Nghe thử bản nhạc'}
+          accessibilityLabel={isPlaying ? 'Dừng phát nhạc' : 'Nghe thử và chạy nốt'}
           onPress={onTogglePlay}
           style={({ pressed }) => [
             styles.playBtn,
@@ -154,6 +171,34 @@ export function PlaybackBar({
             <Ionicons name="play-skip-back" size={14} color={textInk} />
           </Pressable>
         )}
+
+        {/* Quick toggle between Page View and Continuous Running Notes Ribbon */}
+        <Pressable
+          testID="playback-run-mode-btn"
+          accessibilityRole="button"
+          accessibilityLabel={
+            isRibbon ? 'Chuyển về xem Trang nhạc nhiều dòng' : 'Chuyển sang chế độ Chạy nốt ngang'
+          }
+          accessibilityState={{ selected: isRibbon }}
+          onPress={() => onChangeRunMode(isRibbon ? 'page' : 'ribbon')}
+          style={({ pressed }) => [
+            styles.chip,
+            {
+              backgroundColor: isRibbon ? chipActiveBg : chipBg,
+              borderColor: isRibbon ? chipActiveBorder : border,
+            },
+            pressed && styles.pressed,
+          ]}
+        >
+          <Ionicons
+            name={isRibbon ? 'albums-outline' : 'film-outline'}
+            size={13.5}
+            color={isRibbon ? chipActiveText : textInk}
+          />
+          <Text style={[styles.chipText, { color: isRibbon ? chipActiveText : textInk }]}>
+            {isRibbon ? 'Trang nhạc' : 'Chạy nốt'}
+          </Text>
+        </Pressable>
 
         <View style={[styles.sep, { backgroundColor: border }]} />
 
@@ -222,7 +267,7 @@ export function PlaybackBar({
       {/* Row 2: Expandable rehearsal controls */}
       {showOptions && (
         <View style={[styles.optionsArea, { borderTopColor: border }]}>
-          {/* Tempo + Accompaniment + Metronome + Tap Audition */}
+          {/* Tempo + Independent Melody / Accompaniment / Count-In / Metronome */}
           <View style={styles.optionsWrap}>
             <View style={[styles.tempoGroup, { backgroundColor: chipBg, borderColor: border }]}>
               <Text style={[styles.tempoLabel, { color: textMuted }]}>Tốc độ</Text>
@@ -250,6 +295,30 @@ export function PlaybackBar({
             </View>
 
             <Pressable
+              testID="playback-melody-toggle"
+              accessibilityRole="button"
+              accessibilityState={{ selected: playMelody }}
+              onPress={onToggleMelody}
+              style={({ pressed }) => [
+                styles.chip,
+                {
+                  backgroundColor: playMelody ? chipActiveBg : chipBg,
+                  borderColor: playMelody ? chipActiveBorder : border,
+                },
+                pressed && styles.pressed,
+              ]}
+            >
+              <Ionicons
+                name="musical-note-outline"
+                size={13.5}
+                color={playMelody ? chipActiveText : textInk}
+              />
+              <Text style={[styles.chipText, { color: playMelody ? chipActiveText : textInk }]}>
+                Giai điệu
+              </Text>
+            </Pressable>
+
+            <Pressable
               testID="playback-chords-toggle"
               accessibilityRole="button"
               accessibilityState={{ selected: playChords }}
@@ -269,7 +338,31 @@ export function PlaybackBar({
                 color={playChords ? chipActiveText : textInk}
               />
               <Text style={[styles.chipText, { color: playChords ? chipActiveText : textInk }]}>
-                Hợp âm đệm
+                Đệm đàn
+              </Text>
+            </Pressable>
+
+            <Pressable
+              testID="playback-countin-toggle"
+              accessibilityRole="button"
+              accessibilityState={{ selected: countIn }}
+              onPress={onToggleCountIn}
+              style={({ pressed }) => [
+                styles.chip,
+                {
+                  backgroundColor: countIn ? chipActiveBg : chipBg,
+                  borderColor: countIn ? chipActiveBorder : border,
+                },
+                pressed && styles.pressed,
+              ]}
+            >
+              <Ionicons
+                name="timer-outline"
+                size={13.5}
+                color={countIn ? chipActiveText : textInk}
+              />
+              <Text style={[styles.chipText, { color: countIn ? chipActiveText : textInk }]}>
+                Đếm vào
               </Text>
             </Pressable>
 
@@ -323,6 +416,25 @@ export function PlaybackBar({
               </Pressable>
             )}
           </View>
+
+          {/* 1-tap auto-generate accompaniment chords if score currently has none */}
+          {playChords && !hasChords && onQuickGenerateChords && (
+            <Pressable
+              testID="playback-auto-chords-prompt"
+              accessibilityRole="button"
+              onPress={onQuickGenerateChords}
+              style={({ pressed }) => [
+                styles.autoChordPrompt,
+                { backgroundColor: chipActiveBg, borderColor: chipActiveBorder },
+                pressed && styles.pressed,
+              ]}
+            >
+              <Ionicons name="sparkles-outline" size={13.5} color={chipActiveText} />
+              <Text style={[styles.autoChordPromptText, { color: chipActiveText }]}>
+                Bản nhạc chưa có hợp âm đệm · Bấm để tự tạo ngay
+              </Text>
+            </Pressable>
+          )}
 
           {/* A-B Section Loop controls */}
           <View style={styles.optionsWrap}>
@@ -502,6 +614,21 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     alignItems: 'center',
     gap: 6,
+  },
+  autoChordPrompt: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignSelf: 'flex-start',
+  },
+  autoChordPromptText: {
+    fontFamily: fonts.strong,
+    fontSize: 11.5,
+    lineHeight: 16,
   },
   loopRow: {
     flexDirection: 'row',

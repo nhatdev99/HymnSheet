@@ -10,6 +10,7 @@ private final class HymnSheetAudioEngine: @unchecked Sendable {
   private let engine = AVAudioEngine()
   private let melodySampler = AVAudioUnitSampler()
   private let chordSampler = AVAudioUnitSampler()
+  private let instrumentMixer = AVAudioMixerNode()
   private let reverb = AVAudioUnitReverb()
   private let clickPlayer = AVAudioPlayerNode()
 
@@ -18,6 +19,9 @@ private final class HymnSheetAudioEngine: @unchecked Sendable {
   private var loadedMelodyProgram: UInt8 = 255
   private var loadedChordProgram: UInt8 = 255
   private var generation: UInt64 = 0
+  private var noteTokenCounter: UInt64 = 0
+  private var melodyNoteTokens: [UInt8: UInt64] = [:]
+  private var chordNoteTokens: [UInt8: UInt64] = [:]
 
   private var accentClickBuffer: AVAudioPCMBuffer?
   private var beatClickBuffer: AVAudioPCMBuffer?
@@ -36,11 +40,11 @@ private final class HymnSheetAudioEngine: @unchecked Sendable {
   private func reverbMixForInstrument(_ instrument: String) -> Float {
     switch instrument {
     case "organ":
-      return 30.0
+      return 28.0
     case "guitar":
       return 14.0
     default:
-      return 18.0
+      return 16.0
     }
   }
 
@@ -48,20 +52,23 @@ private final class HymnSheetAudioEngine: @unchecked Sendable {
     if let existing = soundBankURL {
       return existing
     }
-    let moduleBundle = Bundle(for: HymnSheetAudioEngine.self)
-    if let resBundleURL = moduleBundle.url(forResource: "HymnSheetAudioResources", withExtension: "bundle"),
-       let resBundle = Bundle(url: resBundleURL),
-       let sf2 = resBundle.url(forResource: "hymnsheet-instruments", withExtension: "sf2") {
-      soundBankURL = sf2
-      return sf2
-    }
-    if let sf2 = moduleBundle.url(forResource: "hymnsheet-instruments", withExtension: "sf2") {
-      soundBankURL = sf2
-      return sf2
-    }
-    if let sf2 = Bundle.main.url(forResource: "hymnsheet-instruments", withExtension: "sf2") {
-      soundBankURL = sf2
-      return sf2
+
+    let candidateBundles: [Bundle] = [
+      Bundle(for: HymnSheetAudioEngine.self),
+      Bundle.main,
+    ] + Bundle.allBundles
+
+    for bundle in candidateBundles {
+      if let resBundleURL = bundle.url(forResource: "HymnSheetAudioResources", withExtension: "bundle"),
+         let resBundle = Bundle(url: resBundleURL),
+         let sf2 = resBundle.url(forResource: "hymnsheet-instruments", withExtension: "sf2") {
+        soundBankURL = sf2
+        return sf2
+      }
+      if let sf2 = bundle.url(forResource: "hymnsheet-instruments", withExtension: "sf2") {
+        soundBankURL = sf2
+        return sf2
+      }
     }
     return nil
   }
@@ -99,18 +106,21 @@ private final class HymnSheetAudioEngine: @unchecked Sendable {
     if !isConfigured {
       engine.attach(melodySampler)
       engine.attach(chordSampler)
+      engine.attach(instrumentMixer)
       engine.attach(reverb)
       engine.attach(clickPlayer)
 
       reverb.loadFactoryPreset(.mediumHall)
-      reverb.wetDryMix = 18.0
+      reverb.wetDryMix = 16.0
 
-      // Melody sits slightly forward, chords sit warmly underneath
-      melodySampler.masterGain = 0.0
-      chordSampler.masterGain = -3.5
+      // FluidR3 Yamaha Grand Piano has -14 dB preset attenuation; balance melody forward with clear warm chords
+      melodySampler.masterGain = 2.0
+      chordSampler.masterGain = -1.0
 
-      engine.connect(melodySampler, to: reverb, format: nil)
-      engine.connect(chordSampler, to: reverb, format: nil)
+      // Mix both samplers through a dedicated AVAudioMixerNode BEFORE the single-input AVAudioUnitReverb
+      engine.connect(melodySampler, to: instrumentMixer, fromBus: 0, toBus: 0, format: nil)
+      engine.connect(chordSampler, to: instrumentMixer, fromBus: 0, toBus: 1, format: nil)
+      engine.connect(instrumentMixer, to: reverb, format: nil)
       engine.connect(reverb, to: engine.mainMixerNode, format: nil)
 
       if let clickFmt = AVAudioFormat(standardFormatWithSampleRate: 44100.0, channels: 1) {
@@ -147,8 +157,8 @@ private final class HymnSheetAudioEngine: @unchecked Sendable {
       try sampler.loadSoundBankInstrument(
         at: sf2URL,
         program: targetProgram,
-        bankMSB: 0x79,
-        bankLSB: 0x00
+        bankMSB: UInt8(kAUSampler_DefaultMelodicBankMSB),
+        bankLSB: UInt8(kAUSampler_DefaultBankLSB)
       )
       if forChord {
         loadedChordProgram = targetProgram
@@ -176,15 +186,28 @@ private final class HymnSheetAudioEngine: @unchecked Sendable {
       self.ensureInstrumentLoaded(instrument, forChord: isChord)
 
       let clampedNote = UInt8(max(21, min(108, midi)))
-      let clampedVel = UInt8(max(12, min(127, Int((velocity * 118.0).rounded()))))
+      // Keep FluidR3 velocity above 65 so notes never fall into the heavily lowpassed 0..64 whisper layer
+      let clampedVel: UInt8 = isChord
+        ? UInt8(max(66, min(114, Int((velocity * 116.0).rounded()))))
+        : UInt8(max(72, min(127, Int((velocity * 124.0).rounded()))))
       let sampler = isChord ? self.chordSampler : self.melodySampler
       let currentGen = self.generation
+
+      self.noteTokenCounter &+= 1
+      let token = self.noteTokenCounter
+      if isChord {
+        self.chordNoteTokens[clampedNote] = token
+      } else {
+        self.melodyNoteTokens[clampedNote] = token
+      }
 
       sampler.startNote(clampedNote, withVelocity: clampedVel, onChannel: 0)
 
       let holdSec = max(0.06, min(10.0, durationMs / 1000.0))
       self.queue.asyncAfter(deadline: .now() + holdSec) { [weak self] in
         guard let self, self.generation == currentGen else { return }
+        let activeToken = isChord ? self.chordNoteTokens[clampedNote] : self.melodyNoteTokens[clampedNote]
+        guard activeToken == token else { return }
         sampler.stopNote(clampedNote, onChannel: 0)
       }
     }
@@ -198,23 +221,28 @@ private final class HymnSheetAudioEngine: @unchecked Sendable {
       self.ensureInstrumentLoaded(instrument, forChord: true)
 
       let currentGen = self.generation
-      let clampedVel = UInt8(max(10, min(110, Int((velocity * 108.0).rounded()))))
+      // Map chords into FluidR3's open, warm mid-velocity zones (66..114) so phone speakers reproduce harmony clearly
+      let clampedVel = UInt8(max(66, min(114, Int((velocity * 116.0).rounded()))))
       let holdSec = max(0.08, min(10.0, durationMs / 1000.0))
       let stepSec = max(0.0, min(0.06, strumMs / 1000.0))
 
       for (idx, rawMidi) in midis.enumerated() {
         let note = UInt8(max(21, min(108, rawMidi)))
         let delaySec = stepSec * Double(idx)
+        self.noteTokenCounter &+= 1
+        let token = self.noteTokenCounter
+        self.chordNoteTokens[note] = token
+
         if delaySec <= 0.001 {
           self.chordSampler.startNote(note, withVelocity: clampedVel, onChannel: 0)
         } else {
           self.queue.asyncAfter(deadline: .now() + delaySec) { [weak self] in
-            guard let self, self.generation == currentGen else { return }
+            guard let self, self.generation == currentGen, self.chordNoteTokens[note] == token else { return }
             self.chordSampler.startNote(note, withVelocity: clampedVel, onChannel: 0)
           }
         }
         self.queue.asyncAfter(deadline: .now() + delaySec + holdSec) { [weak self] in
-          guard let self, self.generation == currentGen else { return }
+          guard let self, self.generation == currentGen, self.chordNoteTokens[note] == token else { return }
           self.chordSampler.stopNote(note, onChannel: 0)
         }
       }
@@ -237,6 +265,8 @@ private final class HymnSheetAudioEngine: @unchecked Sendable {
     queue.async { [weak self] in
       guard let self else { return }
       self.generation &+= 1
+      self.melodyNoteTokens.removeAll()
+      self.chordNoteTokens.removeAll()
       guard self.isConfigured else { return }
       // MIDI CC 123 (All Notes Off) + CC 120 (All Sound Off) on both samplers
       self.melodySampler.sendController(123, withValue: 0, onChannel: 0)

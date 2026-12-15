@@ -1,6 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { StaffScale } from '../music/layout';
-import type { ChordDensity, ChordStyle, PlaybackInstrument } from '../music/types';
+import type {
+  ChordDensity,
+  ChordStyle,
+  PlaybackInstrument,
+  PlaybackRunMode,
+} from '../music/types';
 
 const DISPLAY_SETTINGS_KEY = 'hymnsheet:display:v1';
 
@@ -17,9 +22,12 @@ export type DisplaySettings = {
   chordStyle: ChordStyle;
   chordDensity: ChordDensity;
   playbackInstrument: PlaybackInstrument;
+  playbackMelody: boolean;
   playbackChords: boolean;
   playbackMetronome: boolean;
+  playbackCountIn: boolean;
   playbackTapAudition: boolean;
+  playbackRunMode: PlaybackRunMode;
 };
 
 export const DEFAULT_DISPLAY_SETTINGS: DisplaySettings = {
@@ -32,9 +40,12 @@ export const DEFAULT_DISPLAY_SETTINGS: DisplaySettings = {
   chordStyle: 'expressive',
   chordDensity: 'auto',
   playbackInstrument: 'piano',
+  playbackMelody: true,
   playbackChords: true,
   playbackMetronome: false,
+  playbackCountIn: true,
   playbackTapAudition: true,
+  playbackRunMode: 'page',
 };
 
 export const MEASURES_PER_ROW_OPTIONS: readonly {
@@ -120,6 +131,9 @@ export async function loadDisplaySettings(): Promise<DisplaySettings> {
       pi === 'piano' || pi === 'organ' || pi === 'guitar'
         ? pi
         : DEFAULT_DISPLAY_SETTINGS.playbackInstrument;
+    const rm = parsed.playbackRunMode;
+    const validRunMode: PlaybackRunMode =
+      rm === 'page' || rm === 'ribbon' ? rm : DEFAULT_DISPLAY_SETTINGS.playbackRunMode;
     return {
       measuresPerRow: validMpr,
       musicFont: validFont,
@@ -139,6 +153,10 @@ export async function loadDisplaySettings(): Promise<DisplaySettings> {
       chordStyle: validChordStyle,
       chordDensity: validChordDensity,
       playbackInstrument: validInstrument,
+      playbackMelody:
+        typeof parsed.playbackMelody === 'boolean'
+          ? parsed.playbackMelody
+          : DEFAULT_DISPLAY_SETTINGS.playbackMelody,
       playbackChords:
         typeof parsed.playbackChords === 'boolean'
           ? parsed.playbackChords
@@ -147,10 +165,15 @@ export async function loadDisplaySettings(): Promise<DisplaySettings> {
         typeof parsed.playbackMetronome === 'boolean'
           ? parsed.playbackMetronome
           : DEFAULT_DISPLAY_SETTINGS.playbackMetronome,
+      playbackCountIn:
+        typeof parsed.playbackCountIn === 'boolean'
+          ? parsed.playbackCountIn
+          : DEFAULT_DISPLAY_SETTINGS.playbackCountIn,
       playbackTapAudition:
         typeof parsed.playbackTapAudition === 'boolean'
           ? parsed.playbackTapAudition
           : DEFAULT_DISPLAY_SETTINGS.playbackTapAudition,
+      playbackRunMode: validRunMode,
     };
   } catch {
     return DEFAULT_DISPLAY_SETTINGS;

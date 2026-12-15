@@ -14,6 +14,37 @@ export type PlaybackCursor = {
   entryIndex: number;
 };
 
+export type PlaybackNoteSpan = {
+  startBeat: number;
+  endBeat: number;
+  measureIndex: number;
+  entryIndex: number;
+  playOrderStep: number;
+  activeChordSymbol: string | null;
+  activeChordMeasureIndex: number | null;
+  activeChordEntryIndex: number | null;
+  nextChordSymbol: string | null;
+};
+
+export type PlaybackFrame = {
+  beat: number;
+  measureIndex: number;
+  entryIndex: number;
+  playOrderStep: number;
+  /** 0..1 continuous progress within the active note/entry span */
+  entryProgress: number;
+  activeChordSymbol: string | null;
+  activeChordMeasureIndex: number | null;
+  activeChordEntryIndex: number | null;
+  nextChordSymbol: string | null;
+};
+
+export type CountInBeat = {
+  beatOffset: number;
+  label: number;
+  accented: boolean;
+};
+
 export type PlaybackMelodyEvent = {
   kind: 'melody';
   /** Start time in quarter-note beats from start of timeline */
@@ -62,6 +93,8 @@ export type PlaybackEvent =
 
 export type PlaybackTimeline = {
   events: PlaybackEvent[];
+  /** Ordered non-overlapping entry/measure spans for 60fps continuous playhead interpolation */
+  noteSpans: PlaybackNoteSpan[];
   totalBeats: number;
   /** First timeline beat for each measureIndex (used for instant touch-to-seek) */
   measureStartBeats: Record<number, number>;
@@ -127,7 +160,7 @@ export function chordSymbolToMidiNotes(symbol: string): number[] {
   if (rootPc === undefined) return [];
   const bassPc = bassStr && ROOT_PC_MAP[bassStr] !== undefined ? ROOT_PC_MAP[bassStr] : rootPc;
 
-  const q = rawQuality.trim();
+  const q = rawQuality.trim().replace(/[()]/g, '');
   const qLower = q.toLowerCase();
 
   let intervals: number[];
@@ -139,6 +172,8 @@ export function chordSymbolToMidiNotes(symbol: string): number[] {
     intervals = [0, 4, 7, 10];
   } else if (qLower === 'maj7' || qLower === 'm7+' || q === 'M7') {
     intervals = [0, 4, 7, 11];
+  } else if (qLower === 'mmaj7' || qLower === 'minmaj7') {
+    intervals = [0, 3, 7, 11];
   } else if (qLower === 'm7' || qLower === 'min7') {
     intervals = [0, 3, 7, 10];
   } else if (qLower === '9') {
@@ -147,9 +182,11 @@ export function chordSymbolToMidiNotes(symbol: string): number[] {
     intervals = [0, 4, 7, 11, 14];
   } else if (qLower === 'm9' || qLower === 'min9') {
     intervals = [0, 3, 7, 10, 14];
-  } else if (qLower === 'add9' || qLower === '2') {
+  } else if (qLower === 'add9' || qLower === 'add2' || qLower === '2') {
     intervals = [0, 4, 7, 14];
-  } else if (qLower === 'madd9') {
+  } else if (qLower === 'add4') {
+    intervals = [0, 4, 5, 7];
+  } else if (qLower === 'madd9' || qLower === 'madd2') {
     intervals = [0, 3, 7, 14];
   } else if (qLower === 'sus4' || qLower === 'sus') {
     intervals = [0, 5, 7];
@@ -322,7 +359,7 @@ function realizeAccompanimentSpan(
 
   const bass = span.midis[0];
   const upper = span.midis.length > 1 ? span.midis.slice(1) : [bass + 12];
-  const baseVel = Math.max(0.24, Math.min(0.62, span.velocity * 0.62));
+  const baseVel = Math.max(0.58, Math.min(0.86, span.velocity * 0.94));
 
   // Organ: full warm sustained pipes for the entire chord duration
   if (instrument === 'organ') {
@@ -332,7 +369,7 @@ function realizeAccompanimentSpan(
         startBeat: span.startBeat,
         durationBeats: Math.max(0.25, dur * 0.98),
         midis: span.midis,
-        velocity: baseVel * 0.88,
+        velocity: baseVel * 0.94,
         strumMs: 0,
         measureIndex: span.measureIndex,
         entryIndex: span.entryIndex,
@@ -357,7 +394,7 @@ function realizeAccompanimentSpan(
         startBeat: cursor,
         durationBeats: Math.max(0.35, stepDur * 0.95),
         midis: isMain ? span.midis : upper,
-        velocity: isMain ? baseVel * 0.96 : baseVel * 0.68,
+        velocity: isMain ? baseVel * 0.98 : baseVel * 0.80,
         strumMs: isMain ? 18 : 10,
         measureIndex: span.measureIndex,
         entryIndex: span.entryIndex,
@@ -378,7 +415,7 @@ function realizeAccompanimentSpan(
       startBeat: span.startBeat,
       durationBeats: Math.max(0.35, dur * 0.95),
       midis: span.midis,
-      velocity: baseVel * 0.92,
+      velocity: baseVel * 0.96,
       strumMs: 6,
       measureIndex: span.measureIndex,
       entryIndex: span.entryIndex,
@@ -398,8 +435,8 @@ function realizeAccompanimentSpan(
         kind: 'chord',
         startBeat: t,
         durationBeats: Math.max(0.35, stepDur * 0.92),
-        midis: i === 0 ? [bass, upper[0]] : upper,
-        velocity: i === 0 ? baseVel * 0.95 : baseVel * 0.66,
+        midis: i === 0 ? span.midis : upper,
+        velocity: i === 0 ? baseVel * 0.98 : baseVel * 0.80,
         strumMs: i === 0 ? 5 : 0,
         measureIndex: span.measureIndex,
         entryIndex: span.entryIndex,
@@ -421,7 +458,7 @@ function realizeAccompanimentSpan(
         startBeat: cursor,
         durationBeats: Math.max(0.4, chunk * 0.95),
         midis: idx % 2 === 0 ? span.midis : upper,
-        velocity: idx % 2 === 0 ? baseVel * 0.92 : baseVel * 0.72,
+        velocity: idx % 2 === 0 ? baseVel * 0.96 : baseVel * 0.82,
         strumMs: 12,
         measureIndex: span.measureIndex,
         entryIndex: span.entryIndex,
@@ -439,7 +476,7 @@ function realizeAccompanimentSpan(
   while (span.startBeat + offset < span.endBeat - 0.1) {
     const t = span.startBeat + offset;
     const rem = span.endBeat - t;
-    const step = beatIdx === 0 ? Math.min(1.0, rem) : Math.min(1.0, rem);
+    const step = Math.min(1.0, rem);
     const isStrong = beatIdx === 0;
     const isMid = beatIdx === 2;
     out.push({
@@ -447,7 +484,7 @@ function realizeAccompanimentSpan(
       startBeat: t,
       durationBeats: isStrong ? Math.min(rem, 1.9) * 0.95 : Math.max(0.35, step * 0.88),
       midis: isStrong ? span.midis : isMid ? [bass, ...upper.slice(0, 2)] : upper,
-      velocity: isStrong ? baseVel * 0.95 : isMid ? baseVel * 0.78 : baseVel * 0.58,
+      velocity: isStrong ? baseVel * 0.98 : isMid ? baseVel * 0.86 : baseVel * 0.74,
       strumMs: isStrong ? 6 : 0,
       measureIndex: span.measureIndex,
       entryIndex: span.entryIndex,
@@ -515,7 +552,7 @@ export function buildPlaybackTimeline(
   const totalMeasures = score.measures.length;
 
   if (totalMeasures === 0) {
-    return { events: [], totalBeats: 0, measureStartBeats: {}, playOrder: [] };
+    return { events: [], noteSpans: [], totalBeats: 0, measureStartBeats: {}, playOrder: [] };
   }
 
   let playOrder: number[];
@@ -538,6 +575,7 @@ export function buildPlaybackTimeline(
   }
 
   const events: PlaybackEvent[] = [];
+  const noteSpans: PlaybackNoteSpan[] = [];
   const measureStartBeats: Record<number, number> = {};
   const rawChordSpans: RawChordSpan[] = [];
 
@@ -546,6 +584,9 @@ export function buildPlaybackTimeline(
   let openTieEvent: PlaybackMelodyEvent | null = null;
   let openTiePitch: { step: number; alter: -1 | 0 | 1 } | null = null;
   let activeChordSpan: RawChordSpan | null = null;
+  let explicitChordSymbol: string | null = null;
+  let explicitChordMeasureIndex: number | null = null;
+  let explicitChordEntryIndex: number | null = null;
 
   const expectedBarBeats = meterTicks(score.meter) / 4;
 
@@ -567,6 +608,17 @@ export function buildPlaybackTimeline(
 
     if (measure.entries.length === 0) {
       events.push(...measureClicks);
+      noteSpans.push({
+        startBeat: cursorBeat,
+        endBeat: cursorBeat + measureBeats,
+        measureIndex: mIdx,
+        entryIndex: -1,
+        playOrderStep: stepIdx,
+        activeChordSymbol: explicitChordSymbol,
+        activeChordMeasureIndex: explicitChordMeasureIndex,
+        activeChordEntryIndex: explicitChordEntryIndex,
+        nextChordSymbol: null,
+      });
       cursorBeat += measureBeats;
       if (activeChordSpan) {
         activeChordSpan.endBeat = cursorBeat;
@@ -602,6 +654,10 @@ export function buildPlaybackTimeline(
       if (entry.chord) {
         const midis = chordSymbolToMidiNotes(entry.chord);
         if (midis.length > 0) {
+          const cleanSym = normalizeChordSymbol(entry.chord) ?? entry.chord;
+          explicitChordSymbol = cleanSym;
+          explicitChordMeasureIndex = mIdx;
+          explicitChordEntryIndex = eIdx;
           if (activeChordSpan) {
             activeChordSpan.endBeat = entryStartBeat;
             rawChordSpans.push(activeChordSpan);
@@ -610,7 +666,7 @@ export function buildPlaybackTimeline(
             startBeat: entryStartBeat,
             endBeat: entryStartBeat + effectiveBeats,
             midis,
-            symbol: normalizeChordSymbol(entry.chord) ?? entry.chord,
+            symbol: cleanSym,
             measureIndex: mIdx,
             entryIndex: eIdx,
             velocity: activeVelocity,
@@ -619,6 +675,18 @@ export function buildPlaybackTimeline(
           };
         }
       }
+
+      noteSpans.push({
+        startBeat: entryStartBeat,
+        endBeat: entryStartBeat + effectiveBeats,
+        measureIndex: mIdx,
+        entryIndex: eIdx,
+        playOrderStep: stepIdx,
+        activeChordSymbol: explicitChordSymbol,
+        activeChordMeasureIndex: explicitChordMeasureIndex,
+        activeChordEntryIndex: explicitChordEntryIndex,
+        nextChordSymbol: null,
+      });
 
       // Handle melody pitch / tie continuation / rest
       if (entry.pitch === null) {
@@ -720,6 +788,19 @@ export function buildPlaybackTimeline(
     }
   }
 
+  // Back-fill `nextChordSymbol` on every noteSpan so the runner UI can preview upcoming chord changes!
+  let upcomingChord: string | null = null;
+  for (let i = noteSpans.length - 1; i >= 0; i--) {
+    const curSym = noteSpans[i].activeChordSymbol;
+    noteSpans[i].nextChordSymbol = upcomingChord;
+    if (i > 0) {
+      const prevSym = noteSpans[i - 1].activeChordSymbol;
+      if (curSym && curSym !== prevSym) {
+        upcomingChord = curSym;
+      }
+    }
+  }
+
   // Realize all chord spans using the selected instrument & meter accompaniment style
   for (const span of rawChordSpans) {
     const realized = realizeAccompanimentSpan(span, instrument, score.meter);
@@ -737,8 +818,97 @@ export function buildPlaybackTimeline(
 
   return {
     events,
+    noteSpans,
     totalBeats: cursorBeat,
     measureStartBeats,
     playOrder,
   };
+}
+
+/**
+ * Samples continuous playhead state (`entryProgress` in 0..1 plus active & upcoming chords)
+ * at any fractional quarter-note `beat` using O(log N) binary search for 60fps animations.
+ */
+export function samplePlaybackFrame(
+  timeline: PlaybackTimeline,
+  beat: number,
+): PlaybackFrame | null {
+  const spans = timeline.noteSpans;
+  if (spans.length === 0) return null;
+
+  const clampedBeat = Math.max(0, Math.min(timeline.totalBeats, beat));
+
+  let lo = 0;
+  let hi = spans.length - 1;
+  let found = spans.length - 1;
+
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const span = spans[mid];
+    if (clampedBeat < span.startBeat) {
+      hi = mid - 1;
+    } else if (clampedBeat >= span.endBeat) {
+      lo = mid + 1;
+    } else {
+      found = mid;
+      break;
+    }
+  }
+
+  if (clampedBeat < spans[0].startBeat) found = 0;
+
+  const span = spans[found];
+  const dur = Math.max(1e-4, span.endBeat - span.startBeat);
+  const entryProgress = Math.max(0, Math.min(1, (clampedBeat - span.startBeat) / dur));
+
+  return {
+    beat: clampedBeat,
+    measureIndex: span.measureIndex,
+    entryIndex: span.entryIndex,
+    playOrderStep: span.playOrderStep,
+    entryProgress,
+    activeChordSymbol: span.activeChordSymbol,
+    activeChordMeasureIndex: span.activeChordMeasureIndex,
+    activeChordEntryIndex: span.activeChordEntryIndex,
+    nextChordSymbol: span.nextChordSymbol,
+  };
+}
+
+/**
+ * Returns 1-measure count-in beats adapted to the score's meter (`1-2-3-4` for 4/4, `1-2-3` for 3/4,
+ * `1-2` for 2/4, `1..6` in compound eighth steps for 6/8).
+ */
+export function buildCountInBeats(meter: Meter): {
+  beats: CountInBeat[];
+  totalBeats: number;
+} {
+  if (meter === '6/8') {
+    const beats: CountInBeat[] = [];
+    for (let i = 0; i < 6; i++) {
+      beats.push({
+        beatOffset: i * 0.5,
+        label: i + 1,
+        accented: i === 0 || i === 3,
+      });
+    }
+    return { beats, totalBeats: 3 };
+  }
+
+  const count = meter === '3/4' ? 3 : meter === '2/4' ? 2 : 4;
+  const beats: CountInBeat[] = [];
+  for (let i = 0; i < count; i++) {
+    beats.push({
+      beatOffset: i,
+      label: i + 1,
+      accented: i === 0,
+    });
+  }
+  return { beats, totalBeats: count };
+}
+
+/**
+ * Returns true if at least one entry in the score already has a chord symbol attached.
+ */
+export function scoreHasAnyChords(score: Score): boolean {
+  return score.measures.some(m => m.entries.some(e => Boolean(e.chord?.trim())));
 }

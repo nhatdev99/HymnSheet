@@ -1,5 +1,5 @@
-import { memo, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Ellipse, G, Line, Path, Rect, Text as SvgText } from 'react-native-svg';
 import {
   Articulation,
@@ -146,6 +146,8 @@ export type StaffProps = {
   verseCount: number;
   selectedEntry: number | null;
   playingEntry?: number | null;
+  playingChordEntry?: number | null;
+  playheadX?: Animated.Value;
   activeVerse?: number;
   musicFont?: MusicFontId;
   stepPx?: number;
@@ -180,6 +182,7 @@ export type StaffProps = {
   onSelect?: (index: number) => void;
   onSelectChord?: (index: number) => void;
   onPressMeasure?: () => void;
+  onPositionsLayout?: (positions: number[], width: number) => void;
 };
 
 export const Staff = memo(function Staff({
@@ -189,6 +192,8 @@ export const Staff = memo(function Staff({
   verseCount,
   selectedEntry,
   playingEntry = null,
+  playingChordEntry = null,
+  playheadX,
   activeVerse,
   musicFont = 'Bravura',
   stepPx = 6,
@@ -222,6 +227,7 @@ export const Staff = memo(function Staff({
   onSelect,
   onSelectChord,
   onPressMeasure,
+  onPositionsLayout,
 }: StaffProps) {
   const sp = sheetPalette;
   const [width, setWidth] = useState(0);
@@ -321,6 +327,12 @@ export const Staff = memo(function Staff({
     meter,
     isPickup,
   ]);
+
+  useEffect(() => {
+    if (width > 0 && onPositionsLayout) {
+      onPositionsLayout(positions, width);
+    }
+  }, [positions, width, onPositionsLayout]);
 
   // Exact vector notehead & stem proportions tied directly to stepPx (0.0px iOS/Android/Web error!)
   const rx = stepPx * 1.02;
@@ -1235,6 +1247,8 @@ export const Staff = memo(function Staff({
           if (x === undefined) return null;
           const y = entry.pitch === null ? pitchY(6) : pitchY(entry.pitch.step);
           const active = index === selectedEntry;
+          const isPlayingNote = index === playingEntry;
+          const isPlayingChord = index === playingChordEntry;
 
           const chordW =
             showChords && entry.chord ? estimateTextWidth(entry.chord, chordFontSize, true) + 6 : 0;
@@ -1256,6 +1270,7 @@ export const Staff = memo(function Staff({
                       top: Math.max(11, staffTop - Math.round(31 * Math.max(0.68, scaleRatio))),
                     },
                     active && { backgroundColor: sp.accentSoft },
+                    isPlayingChord && { backgroundColor: sp.chord, paddingHorizontal: 4, borderRadius: 5 },
                   ]}
                 >
                   <Text
@@ -1263,7 +1278,7 @@ export const Staff = memo(function Staff({
                     style={[
                       styles.chordText,
                       {
-                        color: sp.chord,
+                        color: isPlayingChord ? sp.rowBg : sp.chord,
                         fontSize: chordFontSize,
                         lineHeight: Math.round(chordFontSize + 3.5),
                       },
@@ -1318,18 +1333,22 @@ export const Staff = memo(function Staff({
                           width: boxWidth,
                         },
                         active && activeVerse === vIdx && { backgroundColor: sp.accentSoft },
+                        isPlayingNote && {
+                          backgroundColor: sp.accentSoft,
+                          borderRadius: 4,
+                        },
                       ]}
                     >
                       <Text
                         style={[
                           styles.lyricText,
                           {
-                            color: active ? sp.chord : sp.ink,
+                            color: isPlayingNote || active ? sp.chord : sp.ink,
                             fontSize: lyricFontSize,
                             lineHeight: Math.round(lyricFontSize + 4.5),
                             letterSpacing: lyricFontSize <= 10 ? -0.2 : 0,
                           },
-                          active && styles.lyricTextActive,
+                          (isPlayingNote || active) && styles.lyricTextActive,
                         ]}
                       >
                         {syllable}
@@ -1340,6 +1359,22 @@ export const Staff = memo(function Staff({
             </View>
           );
         })}
+
+      {/* Smooth 60fps continuous vertical playhead bar */}
+      {width > 0 && playheadX && (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.playheadNeedle,
+            {
+              top: Math.max(6, staffTop - 22),
+              height: staffHeight + 44,
+              backgroundColor: sp.chord,
+              transform: [{ translateX: playheadX }],
+            },
+          ]}
+        />
+      )}
     </View>
   );
 });
@@ -1514,5 +1549,13 @@ const styles = StyleSheet.create({
   lyricTextActive: {
     color: accent,
     fontFamily: fonts.strong,
+  },
+  playheadNeedle: {
+    position: 'absolute',
+    left: 0,
+    width: 2.5,
+    borderRadius: 2,
+    opacity: 0.78,
+    zIndex: 6,
   },
 });
