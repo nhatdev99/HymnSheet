@@ -15,8 +15,24 @@
       "bundleIdentifier": "com.nhatdev99.hymnsheet",
       "supportsTablet": true,
       "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
         "NSCameraUsageDescription": "HymnSheet cần quyền máy ảnh để chụp ảnh bản nhạc và chuyển thành bản nhạc chỉnh sửa được.",
         "NSPhotoLibraryUsageDescription": "HymnSheet cần quyền thư viện ảnh để chọn ảnh bản nhạc cần quét."
+      },
+      "privacyManifests": {
+        "NSPrivacyTracking": false,
+        "NSPrivacyTrackingDomains": [],
+        "NSPrivacyCollectedDataTypes": [],
+        "NSPrivacyAccessedAPITypes": [
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryUserDefaults",
+            "NSPrivacyAccessedAPITypeReasons": ["CA92.1"]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryFileTimestamp",
+            "NSPrivacyAccessedAPITypeReasons": ["C617.1"]
+          }
+        ]
       }
     },
     "android": {
