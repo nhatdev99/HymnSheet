@@ -221,6 +221,12 @@ export function PerformanceScreen({
   }, [displaySettings.playbackInstrument]);
 
   useEffect(() => {
+    playbackRef.current?.setAccompanimentStyle(
+      displaySettings.playbackArpeggio ? 'arpeggio' : 'block',
+    );
+  }, [displaySettings.playbackArpeggio]);
+
+  useEffect(() => {
     playbackRef.current?.setPlayMelody(displaySettings.playbackMelody);
   }, [displaySettings.playbackMelody]);
 
@@ -266,6 +272,7 @@ export function PerformanceScreen({
       score: transformed.soundingScore,
       bpm: playbackBpm,
       instrument: displaySettings.playbackInstrument,
+      accompanimentStyle: displaySettings.playbackArpeggio ? 'arpeggio' : 'block',
       playMelody: displaySettings.playbackMelody,
       playChords: displaySettings.playbackChords,
       playMetronome: displaySettings.playbackMetronome,
@@ -284,6 +291,7 @@ export function PerformanceScreen({
       score: transformed.soundingScore,
       bpm: playbackBpm,
       instrument: displaySettings.playbackInstrument,
+      accompanimentStyle: displaySettings.playbackArpeggio ? 'arpeggio' : 'block',
       playMelody: displaySettings.playbackMelody,
       playChords: displaySettings.playbackChords,
       playMetronome: displaySettings.playbackMetronome,
@@ -1344,6 +1352,13 @@ export function PerformanceScreen({
                   isPlaying={isPlaying}
                   bpm={playbackBpm}
                   instrument={displaySettings.playbackInstrument}
+                  arpeggio={displaySettings.playbackArpeggio}
+                  onToggleArpeggio={() =>
+                    onChangeDisplaySettings({
+                      ...displaySettings,
+                      playbackArpeggio: !displaySettings.playbackArpeggio,
+                    })
+                  }
                   runMode={displaySettings.playbackRunMode}
                   playMelody={displaySettings.playbackMelody}
                   playChords={displaySettings.playbackChords}

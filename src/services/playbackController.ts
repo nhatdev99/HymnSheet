@@ -7,6 +7,7 @@ import {
   PlaybackTimeline,
   samplePlaybackFrame,
 } from '../music/playback';
+import type { AccompanimentStyle } from '../music/playback';
 import type { PlaybackInstrument, PlaybackLoopRange, Score } from '../music/types';
 import {
   playAccompanimentChord,
@@ -44,6 +45,7 @@ export type StartPlaybackConfig = {
   score: Score;
   bpm: number;
   instrument: PlaybackInstrument;
+  accompanimentStyle?: AccompanimentStyle;
   playMelody?: boolean;
   playChords: boolean;
   playMetronome: boolean;
@@ -77,6 +79,7 @@ export class PlaybackController {
   private playing = false;
   private bpm = 84;
   private instrument: PlaybackInstrument = 'piano';
+  private accompanimentStyle: AccompanimentStyle = 'block';
   private playMelody = true;
   private playChords = true;
   private playMetronome = false;
@@ -118,6 +121,7 @@ export class PlaybackController {
     this.score = config.score;
     this.bpm = clampPlaybackBpm(config.bpm);
     this.instrument = config.instrument;
+    this.accompanimentStyle = config.accompanimentStyle ?? 'block';
     this.playMelody = config.playMelody ?? true;
     this.playChords = config.playChords;
     this.playMetronome = config.playMetronome;
@@ -127,6 +131,7 @@ export class PlaybackController {
 
     const tl = buildPlaybackTimeline(this.score, {
       instrument: this.instrument,
+      accompanimentStyle: this.accompanimentStyle,
       loopRange: this.loopRange,
       expandRepeats: true,
     });
@@ -226,6 +231,14 @@ export class PlaybackController {
     this.playMetronome = enabled;
   }
 
+  public setAccompanimentStyle(next: AccompanimentStyle): void {
+    if (this.accompanimentStyle === next) return;
+    this.accompanimentStyle = next;
+    if (this.playing && this.score) {
+      this.rebuildTimelinePreservingPosition();
+    }
+  }
+
   public setInstrument(nextInstrument: PlaybackInstrument): void {
     if (this.instrument === nextInstrument) return;
     this.instrument = nextInstrument;
@@ -244,6 +257,7 @@ export class PlaybackController {
 
     const tl = buildPlaybackTimeline(this.score, {
       instrument: this.instrument,
+      accompanimentStyle: this.accompanimentStyle,
       loopRange: this.loopRange,
       expandRepeats: true,
     });
@@ -295,6 +309,7 @@ export class PlaybackController {
     if (!this.score) return;
     const tl = buildPlaybackTimeline(this.score, {
       instrument: this.instrument,
+      accompanimentStyle: this.accompanimentStyle,
       loopRange: this.loopRange,
       expandRepeats: true,
     });

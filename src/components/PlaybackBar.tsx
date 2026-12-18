@@ -13,6 +13,7 @@ type Props = {
   playMelody: boolean;
   playChords: boolean;
   playMetronome: boolean;
+  arpeggio?: boolean;
   countIn: boolean;
   hasChords: boolean;
   tapAudition?: boolean;
@@ -32,6 +33,7 @@ type Props = {
   onToggleMelody: () => void;
   onToggleChords: () => void;
   onToggleMetronome: () => void;
+  onToggleArpeggio?: () => void;
   onToggleCountIn: () => void;
   onToggleTapAudition?: () => void;
   onChangeLoopRange: (next: PlaybackLoopRange | null) => void;
@@ -52,6 +54,7 @@ export function PlaybackBar({
   playMelody,
   playChords,
   playMetronome,
+  arpeggio = false,
   countIn,
   hasChords,
   tapAudition = true,
@@ -69,6 +72,7 @@ export function PlaybackBar({
   onToggleMelody,
   onToggleChords,
   onToggleMetronome,
+  onToggleArpeggio,
   onToggleCountIn,
   onToggleTapAudition,
   onChangeLoopRange,
@@ -389,6 +393,32 @@ export function PlaybackBar({
                 Gõ nhịp
               </Text>
             </Pressable>
+
+            {onToggleArpeggio && (
+              <Pressable
+                testID="playback-arpeggio-toggle"
+                accessibilityRole="button"
+                accessibilityState={{ selected: arpeggio }}
+                onPress={onToggleArpeggio}
+                style={({ pressed }) => [
+                  styles.chip,
+                  {
+                    backgroundColor: arpeggio ? chipActiveBg : chipBg,
+                    borderColor: arpeggio ? chipActiveBorder : border,
+                  },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Ionicons
+                  name="musical-notes-outline"
+                  size={13.5}
+                  color={arpeggio ? chipActiveText : textInk}
+                />
+                <Text style={[styles.chipText, { color: arpeggio ? chipActiveText : textInk }]}>
+                  Rải âm
+                </Text>
+              </Pressable>
+            )}
 
             {showTapAuditionToggle && onToggleTapAudition && (
               <Pressable

@@ -102,8 +102,12 @@ export type PlaybackTimeline = {
   playOrder: number[];
 };
 
+export type AccompanimentStyle = 'block' | 'arpeggio';
+
 export type PlaybackTimelineOptions = {
   instrument?: PlaybackInstrument;
+  /** 'block' = đánh cả hợp âm; 'arpeggio' = rải từng nốt của hợp âm */
+  accompanimentStyle?: AccompanimentStyle;
   startMeasureIndex?: number;
   loopRange?: PlaybackLoopRange | null;
   expandRepeats?: boolean;
@@ -344,6 +348,58 @@ type RawChordSpan = {
 };
 
 /**
+ * Arpeggio (rải âm): plays the chord one note at a time on an eighth-note grid.
+ * Pattern per bar: bass, then rising/falling through the upper chord tones.
+ * Notes ring on (overlap) so the chord stays audible like a harp or fingerpicked guitar.
+ */
+export function realizeArpeggioSpan(
+  span: RawChordSpan,
+  instrument: PlaybackInstrument,
+  meter: Meter,
+): PlaybackChordEvent[] {
+  const dur = span.endBeat - span.startBeat;
+  if (dur <= 0.05 || span.midis.length === 0) return [];
+
+  const bass = span.midis[0];
+  const upper = span.midis.length > 1 ? span.midis.slice(1) : [bass + 12];
+  const ladder = [...upper, upper[0] + 12];
+  const L = (i: number) => ladder[Math.min(i, ladder.length - 1)];
+  const baseVel = Math.max(0.58, Math.min(0.86, span.velocity * 0.94));
+
+  // Pattern indices: -1 = bass, n >= 0 = ladder[n]
+  const pattern =
+    meter === '2/4'
+      ? [-1, 0, 1, 0]
+      : meter === '4/4'
+        ? [-1, 0, 1, 2, 1, 0, 1, 0]
+        : [-1, 0, 1, 2, 1, 0]; // 3/4 and 6/8 (6 eighths per bar)
+
+  const ring = instrument === 'organ' ? 4 : instrument === 'guitar' ? 2.5 : 2.0;
+  const step = 0.5;
+  const out: PlaybackChordEvent[] = [];
+  let k = 0;
+  for (let t = span.startBeat; t < span.endBeat - 0.1; t += step, k++) {
+    const gridIdx = Math.round((t - span.measureStartBeat) / step);
+    const p = k === 0 ? -1 : pattern[((gridIdx % pattern.length) + pattern.length) % pattern.length];
+    const isBass = p === -1;
+    const onBeat = Math.abs(t - Math.round(t)) < 0.01;
+    const midi = isBass ? bass : L(p);
+    out.push({
+      kind: 'chord',
+      startBeat: t,
+      durationBeats: Math.max(0.4, Math.min(span.endBeat - t, isBass ? ring : ring * 0.75)),
+      midis: [midi],
+      velocity: isBass ? baseVel * 0.98 : onBeat ? baseVel * 0.80 : baseVel * 0.68,
+      strumMs: 0,
+      measureIndex: span.measureIndex,
+      entryIndex: span.entryIndex,
+      symbol: span.symbol,
+    });
+  }
+  return out;
+}
+
+/**
  * Realizes a chord span into instrument-idiomatic accompaniment events:
  * - Organ: smooth sustained hymn pad for the full chord span
  * - Piano: gentle bass + chord pulses / arpeggios adapted to 4/4, 3/4, 6/8, 2/4
@@ -547,6 +603,7 @@ export function buildPlaybackTimeline(
   options?: PlaybackTimelineOptions,
 ): PlaybackTimeline {
   const instrument: PlaybackInstrument = options?.instrument ?? 'piano';
+  const accompanimentStyle: AccompanimentStyle = options?.accompanimentStyle ?? 'block';
   const expandRepeats = options?.expandRepeats ?? true;
   const loopRange = options?.loopRange ?? null;
   const totalMeasures = score.measures.length;
@@ -803,7 +860,10 @@ export function buildPlaybackTimeline(
 
   // Realize all chord spans using the selected instrument & meter accompaniment style
   for (const span of rawChordSpans) {
-    const realized = realizeAccompanimentSpan(span, instrument, score.meter);
+    const realized =
+      accompanimentStyle === 'arpeggio'
+        ? realizeArpeggioSpan(span, instrument, score.meter)
+        : realizeAccompanimentSpan(span, instrument, score.meter);
     events.push(...realized);
   }
 

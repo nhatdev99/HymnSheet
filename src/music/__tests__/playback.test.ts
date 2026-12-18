@@ -279,3 +279,26 @@ test('buildPlaybackTimeline plays exact written staff chords with distinct MIDI 
     assert.deepEqual(bySymbol.get('G/B'), new Set([7, 11, 2]));
   }
 });
+
+test('arpeggio style spreads a chord into single notes over time, starting on the bass', () => {
+  const score = createScore({
+    meter: '4/4',
+    measures: [
+      {
+        entries: [
+          { pitch: { step: 0, alter: 0 }, duration: 16, chord: 'C' },
+        ],
+      },
+    ],
+  });
+  const block = buildPlaybackTimeline(score, { instrument: 'piano' });
+  const arp = buildPlaybackTimeline(score, { instrument: 'piano', accompanimentStyle: 'arpeggio' });
+  const chords = arp.events.filter(e => e.kind === 'chord');
+  assert.ok(chords.length >= 6);
+  assert.ok(chords.every(e => e.kind === 'chord' && e.midis.length === 1));
+  const times = chords.map(e => e.startBeat);
+  assert.equal(new Set(times).size, times.length);
+  assert.ok(block.events.some(e => e.kind === 'chord' && e.midis.length > 1));
+  const first = chords[0];
+  assert.ok(first.kind === 'chord' && first.midis[0] % 12 === 0);
+});

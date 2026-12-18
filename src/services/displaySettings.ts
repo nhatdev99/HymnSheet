@@ -22,6 +22,7 @@ export type DisplaySettings = {
   chordStyle: ChordStyle;
   chordDensity: ChordDensity;
   playbackInstrument: PlaybackInstrument;
+  playbackArpeggio: boolean;
   playbackMelody: boolean;
   playbackChords: boolean;
   playbackMetronome: boolean;
@@ -40,6 +41,7 @@ export const DEFAULT_DISPLAY_SETTINGS: DisplaySettings = {
   chordStyle: 'expressive',
   chordDensity: 'auto',
   playbackInstrument: 'piano',
+  playbackArpeggio: false,
   playbackMelody: true,
   playbackChords: true,
   playbackMetronome: false,
@@ -153,6 +155,10 @@ export async function loadDisplaySettings(): Promise<DisplaySettings> {
       chordStyle: validChordStyle,
       chordDensity: validChordDensity,
       playbackInstrument: validInstrument,
+      playbackArpeggio:
+        typeof parsed.playbackArpeggio === 'boolean'
+          ? parsed.playbackArpeggio
+          : DEFAULT_DISPLAY_SETTINGS.playbackArpeggio,
       playbackMelody:
         typeof parsed.playbackMelody === 'boolean'
           ? parsed.playbackMelody
