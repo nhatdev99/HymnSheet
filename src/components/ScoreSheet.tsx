@@ -1,11 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
+  FlatList,
+  Platform,
   Pressable,
   ScrollView,
+  StyleProp,
   StyleSheet,
   Text,
   View,
+  ViewStyle,
   useWindowDimensions,
 } from 'react-native';
 import {
@@ -18,6 +22,7 @@ import {
   getMeasureSlurSegments,
   getMelismaEndIndexInMeasure,
   measureLength,
+  MeasureMetrics,
   packMeasuresIntoRows,
   Pitch,
   PlaybackCursor,
@@ -29,6 +34,7 @@ import {
 import {
   DEFAULT_DISPLAY_SETTINGS,
   DisplaySettings,
+  MusicFontId,
 } from '../services/displaySettings';
 import { LyricExtenderInfo, MeasureHairpinSegment, Staff } from '../Staff';
 import { fonts, palette, SHEET_THEMES, SheetPalette } from '../theme';
@@ -49,6 +55,9 @@ type Props = {
   sheetPalette?: SheetPalette;
   fitToWidth?: boolean;
   readOnly?: boolean;
+  /** When true, renders system rows in a virtualized FlatList (dramatically faster for 100+ measure scores) */
+  virtualized?: boolean;
+  contentContainerStyle?: StyleProp<ViewStyle>;
   onSelectMeasure?: (measureIndex: number) => void;
   onSelectEntry?: (measureIndex: number, entryIndex: number) => void;
   onSelectChord?: (measureIndex: number, entryIndex: number) => void;
@@ -57,6 +66,17 @@ type Props = {
   onMeasureRowLayout?: (measureIndices: number[], y: number, height: number) => void;
   onMeasurePositionsLayout?: (measureIndex: number, positions: number[], width: number) => void;
 };
+
+type SheetCallbacksRef = React.RefObject<{
+  onSelectMeasure?: (measureIndex: number) => void;
+  onSelectEntry?: (measureIndex: number, entryIndex: number) => void;
+  onSelectChord?: (measureIndex: number, entryIndex: number) => void;
+  onAddNote?: (measureIndex: number, pitch: Pitch) => void;
+  onPressMeasureInReadOnly?: (measureIndex: number) => void;
+  onMeasurePositionsLayout?: (measureIndex: number, positions: number[], width: number) => void;
+}>;
+
+type MeasureDerivedProps = ReturnType<typeof computeMeasureDerivedProps>;
 
 function computeMeasureDerivedProps(score: Score, mIdx: number) {
   const measure = score.measures[mIdx];
@@ -100,6 +120,179 @@ function computeMeasureDerivedProps(score: Score, mIdx: number) {
   };
 }
 
+const MeasureCell = React.memo(function MeasureCell({
+  mIdx,
+  measure,
+  meter,
+  verseCount,
+  mMetrics,
+  derived,
+  hairpins,
+  isFirstInRow,
+  isFirstInScore,
+  isLastInScore,
+  isPickup,
+  isActive,
+  isPlayingMeasure,
+  isInLoop,
+  displayNum,
+  selectedEntry,
+  playingEntry,
+  playingChordEntry,
+  playheadX,
+  activeVerse,
+  musicFont,
+  stepPx,
+  lyricFontSize,
+  chordFontSize,
+  showChords,
+  showLyrics,
+  dense,
+  readOnly,
+  hasReadOnlyPress,
+  hasPositionsLayout,
+  sheetPalette,
+  callbacksRef,
+}: {
+  mIdx: number;
+  measure: Score['measures'][number];
+  meter: Score['meter'];
+  verseCount: number;
+  mMetrics: MeasureMetrics;
+  derived: MeasureDerivedProps;
+  hairpins: MeasureHairpinSegment[];
+  isFirstInRow: boolean;
+  isFirstInScore: boolean;
+  isLastInScore: boolean;
+  isPickup: boolean;
+  isActive: boolean;
+  isPlayingMeasure: boolean;
+  isInLoop: boolean;
+  displayNum: number;
+  selectedEntry: number | null;
+  playingEntry: number | null;
+  playingChordEntry: number | null;
+  playheadX?: Animated.Value;
+  activeVerse?: number;
+  musicFont: MusicFontId;
+  stepPx: number;
+  lyricFontSize: number;
+  chordFontSize: number;
+  showChords: boolean;
+  showLyrics: boolean;
+  dense: boolean;
+  readOnly: boolean;
+  hasReadOnlyPress: boolean;
+  hasPositionsLayout: boolean;
+  sheetPalette: SheetPalette;
+  callbacksRef: SheetCallbacksRef;
+}) {
+  const hasMidKeyChange = Boolean(measure.keyChange && !isFirstInScore);
+  const flexWeight = Math.max(48, mMetrics.minWidth);
+  const cellInteractive = !readOnly || hasReadOnlyPress;
+
+  const handleCellPress = useCallback(() => {
+    if (readOnly) {
+      callbacksRef.current?.onPressMeasureInReadOnly?.(mIdx);
+    } else {
+      callbacksRef.current?.onSelectMeasure?.(mIdx);
+    }
+  }, [mIdx, readOnly, callbacksRef]);
+
+  const handleAdd = useCallback(
+    (pitch: Pitch) => {
+      if (!isActive) {
+        callbacksRef.current?.onSelectMeasure?.(mIdx);
+      }
+      callbacksRef.current?.onAddNote?.(mIdx, pitch);
+    },
+    [mIdx, isActive, callbacksRef],
+  );
+
+  const handleSelect = useCallback(
+    (entryIdx: number) => {
+      callbacksRef.current?.onSelectEntry?.(mIdx, entryIdx);
+    },
+    [mIdx, callbacksRef],
+  );
+
+  const handleSelectChord = useCallback(
+    (entryIdx: number) => {
+      callbacksRef.current?.onSelectChord?.(mIdx, entryIdx);
+    },
+    [mIdx, callbacksRef],
+  );
+
+  const handlePositionsLayout = useCallback(
+    (pos: number[], w: number) => {
+      callbacksRef.current?.onMeasurePositionsLayout?.(mIdx, pos, w);
+    },
+    [mIdx, callbacksRef],
+  );
+
+  return (
+    <Pressable
+      disabled={!cellInteractive}
+      onPress={handleCellPress}
+      style={[
+        styles.systemCell,
+        { flex: flexWeight },
+        isInLoop && styles.systemCellLoop,
+        isActive && styles.systemCellActive,
+        isPlayingMeasure && { borderColor: sheetPalette.chord },
+      ]}
+    >
+      <Staff
+        entries={measure.entries}
+        meter={meter}
+        keySignature={derived.effectiveKey}
+        verseCount={verseCount}
+        selectedEntry={selectedEntry}
+        playingEntry={playingEntry}
+        playingChordEntry={playingChordEntry}
+        playheadX={playheadX}
+        activeVerse={activeVerse}
+        musicFont={musicFont}
+        stepPx={stepPx}
+        lyricFontSize={lyricFontSize}
+        chordFontSize={chordFontSize}
+        metrics={mMetrics}
+        showChords={showChords}
+        showLyrics={showLyrics}
+        showClef={isFirstInRow}
+        showKeySignature={isFirstInRow || hasMidKeyChange}
+        showMeter={isFirstInScore}
+        showVerseNumbers={isFirstInRow}
+        isLastMeasure={isLastInScore}
+        isPickup={isPickup}
+        sectionLabel={measure.section}
+        keyChangeLabel={
+          hasMidKeyChange && measure.keyChange ? shortKeyLabel(measure.keyChange) : undefined
+        }
+        expressionText={measure.expression}
+        measureNumber={displayNum}
+        barlineStart={measure.barlineStart}
+        barlineEnd={derived.barlineEnd}
+        ending={measure.ending}
+        navigation={measure.navigation}
+        carriedTiePitch={derived.carriedTie}
+        outgoingTieCrossBar={derived.outgoingTieCrossBar}
+        slurSegments={derived.slurSegments}
+        hairpinSegments={hairpins}
+        lyricExtenders={derived.lyricExtenders}
+        compact
+        dense={dense}
+        sheetPalette={sheetPalette}
+        onAdd={readOnly ? undefined : handleAdd}
+        onSelect={readOnly ? undefined : handleSelect}
+        onSelectChord={readOnly ? undefined : handleSelectChord}
+        onPressMeasure={cellInteractive ? handleCellPress : undefined}
+        onPositionsLayout={hasPositionsLayout ? handlePositionsLayout : undefined}
+      />
+    </Pressable>
+  );
+});
+
 export const ScoreSheet = React.memo(function ScoreSheet({
   score,
   viewMode,
@@ -114,6 +307,8 @@ export const ScoreSheet = React.memo(function ScoreSheet({
   sheetPalette = SHEET_THEMES.light,
   fitToWidth,
   readOnly = false,
+  virtualized = false,
+  contentContainerStyle,
   onSelectMeasure,
   onSelectEntry,
   onSelectChord,
@@ -125,11 +320,48 @@ export const ScoreSheet = React.memo(function ScoreSheet({
   const { width: windowWidth } = useWindowDimensions();
   const [containerWidth, setContainerWidth] = useState(0);
   const effectiveWidth = containerWidth > 0 ? containerWidth : Math.max(320, windowWidth - 48);
+  const flatListRef = useRef<FlatList<any>>(null);
+  const lastScrolledVirtualRowRef = useRef<number>(-1);
+
+  const callbacksRef = useRef({
+    onSelectMeasure,
+    onSelectEntry,
+    onSelectChord,
+    onAddNote,
+    onPressMeasureInReadOnly,
+    onMeasurePositionsLayout,
+  });
+  callbacksRef.current = {
+    onSelectMeasure,
+    onSelectEntry,
+    onSelectChord,
+    onAddNote,
+    onPressMeasureInReadOnly,
+    onMeasurePositionsLayout,
+  };
 
   const { musicFont, showChords, showLyrics, staffScale } = displaySettings;
   const shouldFitToWidth = fitToWidth ?? displaySettings.fitToWidth ?? true;
 
-  const allHairpins = useMemo(() => computeHairpinSpans(score.measures), [score.measures]);
+  const { derivedByMeasure, hairpinsByMeasure } = useMemo(() => {
+    const allHairpins = computeHairpinSpans(score.measures);
+    const derivedArr: MeasureDerivedProps[] = [];
+    const hairpinsArr: MeasureHairpinSegment[][] = [];
+    for (let mIdx = 0; mIdx < score.measures.length; mIdx++) {
+      derivedArr.push(computeMeasureDerivedProps(score, mIdx));
+      const segs: MeasureHairpinSegment[] = [];
+      for (const span of allHairpins) {
+        if (mIdx < span.startMeasure || mIdx > span.endMeasure) continue;
+        segs.push({
+          kind: span.kind,
+          startEntry: mIdx === span.startMeasure ? span.startEntry : null,
+          endEntry: mIdx === span.endMeasure ? span.endEntry : null,
+        });
+      }
+      hairpinsArr.push(segs);
+    }
+    return { derivedByMeasure: derivedArr, hairpinsByMeasure: hairpinsArr };
+  }, [score]);
 
   const packed = useMemo(
     () =>
@@ -150,17 +382,25 @@ export const ScoreSheet = React.memo(function ScoreSheet({
     ],
   );
 
-  function getHairpinsForMeasure(mIdx: number): MeasureHairpinSegment[] {
-    const segs: MeasureHairpinSegment[] = [];
-    for (const span of allHairpins) {
-      if (mIdx < span.startMeasure || mIdx > span.endMeasure) continue;
-      segs.push({
-        kind: span.kind,
-        startEntry: mIdx === span.startMeasure ? span.startEntry : null,
-        endEntry: mIdx === span.endMeasure ? span.endEntry : null,
-      });
+  // Auto-scroll virtualized FlatList cleanly when playback enters a new system row
+  const playingMeasureIdx = playingPosition?.measureIndex ?? -1;
+  useEffect(() => {
+    if (!virtualized || playingMeasureIdx < 0) {
+      lastScrolledVirtualRowRef.current = -1;
+      return;
     }
-    return segs;
+    const rowIdx = packed.rows.findIndex(r => r.measureIndices.includes(playingMeasureIdx));
+    if (rowIdx < 0 || rowIdx === lastScrolledVirtualRowRef.current) return;
+    lastScrolledVirtualRowRef.current = rowIdx;
+    flatListRef.current?.scrollToIndex({
+      index: rowIdx,
+      animated: true,
+      viewPosition: 0.25,
+    });
+  }, [virtualized, playingMeasureIdx, packed.rows]);
+
+  function getHairpinsForMeasure(mIdx: number): MeasureHairpinSegment[] {
+    return hairpinsByMeasure[mIdx] ?? [];
   }
 
   if (viewMode === 'focus' && !readOnly) {
@@ -292,138 +532,119 @@ export const ScoreSheet = React.memo(function ScoreSheet({
   const loopLo = loopRange ? Math.min(loopRange.startMeasure, loopRange.endMeasure) : -1;
   const loopHi = loopRange ? Math.max(loopRange.startMeasure, loopRange.endMeasure) : -1;
 
+  const renderRow = (row: (typeof packed.rows)[number], rowIdx: number) => (
+    <View
+      key={rowIdx}
+      onLayout={
+        onMeasureRowLayout
+          ? e =>
+              onMeasureRowLayout(
+                row.measureIndices,
+                e.nativeEvent.layout.y,
+                e.nativeEvent.layout.height,
+              )
+          : undefined
+      }
+      style={[
+        styles.systemRow,
+        { backgroundColor: sheetPalette.rowBg, borderColor: sheetPalette.rowBorder },
+      ]}
+    >
+      {row.measureIndices.map((mIdx, colIdx) => {
+        const measure = score.measures[mIdx];
+        const mMetrics = row.metrics[colIdx];
+        const isFirstInRow = colIdx === 0;
+        const isFirstInScore = mIdx === 0;
+        const isLastInScore = mIdx === score.measures.length - 1;
+        const isPickup = Boolean(score.pickup && mIdx === 0);
+        const isActive = !readOnly && mIdx === activeMeasure;
+        const isPlayingMeasure = playingPosition?.measureIndex === mIdx;
+        const isInLoop = loopRange !== null && mIdx >= loopLo && mIdx <= loopHi;
+        const displayNum = score.pickup ? mIdx : mIdx + 1;
+        const derived = derivedByMeasure[mIdx];
+        const hairpins = hairpinsByMeasure[mIdx];
+
+        return (
+          <MeasureCell
+            key={mIdx}
+            mIdx={mIdx}
+            measure={measure}
+            meter={score.meter}
+            verseCount={score.verseCount}
+            mMetrics={mMetrics}
+            derived={derived}
+            hairpins={hairpins}
+            isFirstInRow={isFirstInRow}
+            isFirstInScore={isFirstInScore}
+            isLastInScore={isLastInScore}
+            isPickup={isPickup}
+            isActive={isActive}
+            isPlayingMeasure={isPlayingMeasure}
+            isInLoop={isInLoop}
+            displayNum={displayNum}
+            selectedEntry={isActive ? selectedEntry : null}
+            playingEntry={isPlayingMeasure ? playingPosition.entryIndex : null}
+            playingChordEntry={
+              playingChord && playingChord.measureIndex === mIdx
+                ? playingChord.entryIndex
+                : null
+            }
+            playheadX={isPlayingMeasure ? playheadX : undefined}
+            activeVerse={activeVerse}
+            musicFont={musicFont}
+            stepPx={packed.stepPx}
+            lyricFontSize={packed.lyricFontSize}
+            chordFontSize={packed.chordFontSize}
+            showChords={showChords}
+            showLyrics={showLyrics}
+            dense={dense}
+            readOnly={readOnly}
+            hasReadOnlyPress={Boolean(onPressMeasureInReadOnly)}
+            hasPositionsLayout={Boolean(onMeasurePositionsLayout)}
+            sheetPalette={sheetPalette}
+            callbacksRef={callbacksRef}
+          />
+        );
+      })}
+    </View>
+  );
+
+  if (virtualized && !packed.needsHorizontalScroll) {
+    return (
+      <View
+        style={[styles.measureContainer, styles.virtualWrap]}
+        onLayout={e => {
+          const w = e.nativeEvent.layout.width;
+          if (w > 0 && Math.abs(w - containerWidth) > 2) {
+            setContainerWidth(w);
+          }
+        }}
+      >
+        <FlatList
+          ref={flatListRef}
+          data={packed.rows}
+          keyExtractor={(_, idx) => String(idx)}
+          renderItem={({ item, index }) => renderRow(item, index)}
+          contentContainerStyle={[styles.sheetContainer, contentContainerStyle]}
+          initialNumToRender={7}
+          maxToRenderPerBatch={4}
+          windowSize={5}
+          removeClippedSubviews={Platform.OS === 'ios'}
+          showsVerticalScrollIndicator={false}
+          onScrollToIndexFailed={info => {
+            flatListRef.current?.scrollToOffset({
+              offset: Math.max(0, info.averageItemLength * info.index - 40),
+              animated: true,
+            });
+          }}
+        />
+      </View>
+    );
+  }
+
   const content = (
     <View style={[styles.sheetContainer, rowWidth ? { width: rowWidth } : undefined]}>
-      {packed.rows.map((row, rowIdx) => (
-        <View
-          key={rowIdx}
-          onLayout={
-            onMeasureRowLayout
-              ? e =>
-                  onMeasureRowLayout(
-                    row.measureIndices,
-                    e.nativeEvent.layout.y,
-                    e.nativeEvent.layout.height,
-                  )
-              : undefined
-          }
-          style={[
-            styles.systemRow,
-            { backgroundColor: sheetPalette.rowBg, borderColor: sheetPalette.rowBorder },
-          ]}
-        >
-          {row.measureIndices.map((mIdx, colIdx) => {
-            const measure = score.measures[mIdx];
-            const mMetrics = row.metrics[colIdx];
-            const isFirstInRow = colIdx === 0;
-            const isFirstInScore = mIdx === 0;
-            const isLastInScore = mIdx === score.measures.length - 1;
-            const isPickup = Boolean(score.pickup && mIdx === 0);
-            const isActive = !readOnly && mIdx === activeMeasure;
-            const isPlayingMeasure = playingPosition?.measureIndex === mIdx;
-            const isInLoop = loopRange !== null && mIdx >= loopLo && mIdx <= loopHi;
-            const displayNum = score.pickup ? mIdx : mIdx + 1;
-            const derived = computeMeasureDerivedProps(score, mIdx);
-            const hasMidKeyChange = Boolean(measure.keyChange && !isFirstInScore);
-
-            // Proportional elastic flex weight based on each measure's true note + lyric width!
-            const flexWeight = Math.max(48, mMetrics.minWidth);
-            const cellInteractive = !readOnly || Boolean(onPressMeasureInReadOnly);
-
-            return (
-              <Pressable
-                key={mIdx}
-                disabled={!cellInteractive}
-                onPress={() => {
-                  if (readOnly) {
-                    onPressMeasureInReadOnly?.(mIdx);
-                  } else {
-                    onSelectMeasure?.(mIdx);
-                  }
-                }}
-                style={[
-                  styles.systemCell,
-                  { flex: flexWeight },
-                  isInLoop && styles.systemCellLoop,
-                  isActive && styles.systemCellActive,
-                  isPlayingMeasure && {
-                    borderColor: sheetPalette.chord,
-                  },
-                ]}
-              >
-                <Staff
-                  entries={measure.entries}
-                  meter={score.meter}
-                  keySignature={derived.effectiveKey}
-                  verseCount={score.verseCount}
-                  selectedEntry={isActive ? selectedEntry : null}
-                  playingEntry={isPlayingMeasure ? playingPosition.entryIndex : null}
-                  playingChordEntry={
-                    playingChord && playingChord.measureIndex === mIdx
-                      ? playingChord.entryIndex
-                      : null
-                  }
-                  playheadX={isPlayingMeasure ? playheadX : undefined}
-                  activeVerse={activeVerse}
-                  musicFont={musicFont}
-                  stepPx={packed.stepPx}
-                  lyricFontSize={packed.lyricFontSize}
-                  chordFontSize={packed.chordFontSize}
-                  metrics={mMetrics}
-                  showChords={showChords}
-                  showLyrics={showLyrics}
-                  showClef={isFirstInRow}
-                  showKeySignature={isFirstInRow || hasMidKeyChange}
-                  showMeter={isFirstInScore}
-                  showVerseNumbers={isFirstInRow}
-                  isLastMeasure={isLastInScore}
-                  isPickup={isPickup}
-                  sectionLabel={measure.section}
-                  keyChangeLabel={hasMidKeyChange && measure.keyChange ? shortKeyLabel(measure.keyChange) : undefined}
-                  expressionText={measure.expression}
-                  measureNumber={displayNum}
-                  barlineStart={measure.barlineStart}
-                  barlineEnd={derived.barlineEnd}
-                  ending={measure.ending}
-                  navigation={measure.navigation}
-                  carriedTiePitch={derived.carriedTie}
-                  outgoingTieCrossBar={derived.outgoingTieCrossBar}
-                  slurSegments={derived.slurSegments}
-                  hairpinSegments={getHairpinsForMeasure(mIdx)}
-                  lyricExtenders={derived.lyricExtenders}
-                  compact
-                  dense={dense}
-                  sheetPalette={sheetPalette}
-                  onAdd={
-                    readOnly
-                      ? undefined
-                      : pitch => {
-                          if (!isActive) {
-                            onSelectMeasure?.(mIdx);
-                          }
-                          onAddNote?.(mIdx, pitch);
-                        }
-                  }
-                  onSelect={readOnly ? undefined : entryIdx => onSelectEntry?.(mIdx, entryIdx)}
-                  onSelectChord={readOnly ? undefined : entryIdx => onSelectChord?.(mIdx, entryIdx)}
-                  onPressMeasure={
-                    readOnly
-                      ? onPressMeasureInReadOnly
-                        ? () => onPressMeasureInReadOnly(mIdx)
-                        : undefined
-                      : () => onSelectMeasure?.(mIdx)
-                  }
-                  onPositionsLayout={
-                    onMeasurePositionsLayout
-                      ? (pos, w) => onMeasurePositionsLayout(mIdx, pos, w)
-                      : undefined
-                  }
-                />
-              </Pressable>
-            );
-          })}
-        </View>
-      ))}
+      {packed.rows.map((row, rowIdx) => renderRow(row, rowIdx))}
     </View>
   );
 
@@ -456,6 +677,9 @@ export const ScoreSheet = React.memo(function ScoreSheet({
 const styles = StyleSheet.create({
   measureContainer: {
     width: '100%',
+  },
+  virtualWrap: {
+    flex: 1,
   },
   horizontalScrollContent: {
     paddingBottom: 4,

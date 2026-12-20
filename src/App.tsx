@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   BeVietnamPro_400Regular,
   BeVietnamPro_600SemiBold,
@@ -18,7 +19,7 @@ import {
 } from '@react-navigation/native-stack';
 import { BlurView } from 'expo-blur';
 import { useFonts } from 'expo-font';
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Platform,
   StatusBar,
@@ -27,10 +28,12 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ExportModal } from './components/ExportModal';
+import { OnboardingModal } from './components/OnboardingModal';
 import { PerformanceScreen } from './components/PerformanceScreen';
 import { ScanScreen } from './components/ScanScreen';
 import { EditorScreen } from './screens/EditorScreen';
 import { LibraryScreen } from './screens/LibraryScreen';
+import { PracticeScreen } from './screens/PracticeScreen';
 import { SetlistsScreen } from './screens/SetlistsScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { resolveSetlistScores } from './services/performanceStorage';
@@ -43,6 +46,8 @@ import {
   useAppTheme,
 } from './ui';
 
+const ONBOARDING_KEY = 'hymnsheet:onboarding:v1';
+
 type RootStackParamList = {
   MainTabs: undefined;
   Editor: { scoreId: string };
@@ -51,6 +56,7 @@ type RootStackParamList = {
 type MainTabParamList = {
   Library: undefined;
   Setlists: undefined;
+  Practice: undefined;
   Settings: undefined;
 };
 
@@ -83,7 +89,7 @@ function EditorRouteWrapper() {
   );
 }
 
-function MainTabsNavigator() {
+function MainTabsNavigator({ onReplayOnboarding }: { onReplayOnboarding: () => void }) {
   const { colors, isDark } = useAppTheme();
 
   return (
@@ -125,22 +131,33 @@ function MainTabsNavigator() {
         name="Setlists"
         component={SetlistsScreen}
         options={{
-          title: 'Danh sách hát',
+          title: 'Danh sách',
           tabBarIcon: ({ color, size }) => (
             <AppIcon name="setlist" size={size} color={color} />
           ),
         }}
       />
       <Tab.Screen
+        name="Practice"
+        component={PracticeScreen}
+        options={{
+          title: 'Luyện tập',
+          tabBarIcon: ({ color, size }) => (
+            <AppIcon name="ear" size={size} color={color} />
+          ),
+        }}
+      />
+      <Tab.Screen
         name="Settings"
-        component={SettingsScreen}
         options={{
           title: 'Cài đặt',
           tabBarIcon: ({ color, size }) => (
             <AppIcon name="settings" size={size} color={color} />
           ),
         }}
-      />
+      >
+        {() => <SettingsScreen onReplayOnboarding={onReplayOnboarding} />}
+      </Tab.Screen>
     </Tab.Navigator>
   );
 }
@@ -167,6 +184,20 @@ function AppShell() {
   } = useAppState();
 
   const navRef = React.useRef<any>(null);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+
+  useEffect(() => {
+    AsyncStorage.getItem(ONBOARDING_KEY)
+      .then(seen => {
+        if (!seen) setOnboardingOpen(true);
+      })
+      .catch(() => {});
+  }, []);
+
+  function completeOnboarding() {
+    setOnboardingOpen(false);
+    AsyncStorage.setItem(ONBOARDING_KEY, '1').catch(() => {});
+  }
 
   const navTheme = useMemo(
     () => ({
@@ -236,12 +267,17 @@ function AppShell() {
           screenOptions={{
             headerShown: false,
             animation: Platform.OS === 'ios' ? 'default' : 'slide_from_right',
+            statusBarStyle: isDark ? 'light' : 'dark',
           }}
         >
-          <Stack.Screen name="MainTabs" component={MainTabsNavigator} />
+          <Stack.Screen name="MainTabs">
+            {() => <MainTabsNavigator onReplayOnboarding={() => setOnboardingOpen(true)} />}
+          </Stack.Screen>
           <Stack.Screen name="Editor" component={EditorRouteWrapper} />
         </Stack.Navigator>
       </NavigationContainer>
+
+      <OnboardingModal visible={onboardingOpen} onDone={completeOnboarding} />
 
       <ExportModal
         visible={exportTarget !== null}

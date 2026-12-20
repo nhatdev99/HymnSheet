@@ -50,6 +50,8 @@ export function Sheet({
   const { colors } = useAppTheme();
   const insets = useSafeAreaInsets();
 
+  if (!visible) return null;
+
   return (
     <Modal
       visible={visible}

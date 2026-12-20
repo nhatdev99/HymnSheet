@@ -10,6 +10,7 @@ type HymnSheetAudioNativeInterface = {
     instrument: string,
     durationMs: number,
     isChord: boolean,
+    delayMs?: number,
   ): void;
   playChord(
     midis: number[],
@@ -17,8 +18,9 @@ type HymnSheetAudioNativeInterface = {
     instrument: string,
     durationMs: number,
     strumMs: number,
+    delayMs?: number,
   ): void;
-  playClick(accented: boolean): void;
+  playClick(accented: boolean, delayMs?: number): void;
   stopAll(): void;
 };
 
@@ -38,8 +40,9 @@ export function playNativeNote(
   instrument: NativeAudioInstrument,
   durationMs: number,
   isChord = false,
+  delayMs = 0,
 ): void {
-  NativeModule?.noteOn(midi, velocity, instrument, durationMs, isChord);
+  NativeModule?.noteOn(midi, velocity, instrument, durationMs, isChord, delayMs);
 }
 
 export function playNativeChord(
@@ -48,12 +51,13 @@ export function playNativeChord(
   instrument: NativeAudioInstrument,
   durationMs: number,
   strumMs = 0,
+  delayMs = 0,
 ): void {
-  NativeModule?.playChord(midis, velocity, instrument, durationMs, strumMs);
+  NativeModule?.playChord(midis, velocity, instrument, durationMs, strumMs, delayMs);
 }
 
-export function playNativeClick(accented: boolean): void {
-  NativeModule?.playClick(accented);
+export function playNativeClick(accented: boolean, delayMs = 0): void {
+  NativeModule?.playClick(accented, delayMs);
 }
 
 export function stopNativeAudio(): void {

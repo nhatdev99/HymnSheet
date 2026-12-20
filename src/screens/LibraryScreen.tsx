@@ -10,7 +10,8 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { keyLabel, Score } from '../score';
+import { extractOpeningLyrics } from '../music/sampleScore';
+import { keyLabel, Score, shortKeyLabel } from '../score';
 import { useAppState } from '../state/AppStateContext';
 import {
   ActionMenuItem,
@@ -22,6 +23,7 @@ import {
   hapticSelect,
   MAX_FONT_SCALE_CHROME,
   radii,
+  SegmentedControl,
   showNativeActionSheet,
   spacing,
   TOUCH_MIN,
@@ -29,6 +31,20 @@ import {
   uiFonts,
   useAppTheme,
 } from '../ui';
+
+type FilterMode = 'all' | 'pinned';
+type SortMode = 'recent' | 'title' | 'key';
+
+const FILTER_OPTIONS: readonly { value: FilterMode; label: string }[] = [
+  { value: 'all', label: 'Tất cả' },
+  { value: 'pinned', label: 'Đã ghim' },
+];
+
+const SORT_LABELS: Record<SortMode, string> = {
+  recent: 'Mới sửa',
+  title: 'Tên A–Z',
+  key: 'Theo giọng',
+};
 
 function formatDate(timestamp: number): string {
   try {
@@ -42,40 +58,79 @@ function formatDate(timestamp: number): string {
   }
 }
 
+function keyBadgeColors(mode: 'major' | 'minor', isDark: boolean) {
+  if (mode === 'minor') {
+    return isDark
+      ? { bg: 'rgba(255, 180, 67, 0.18)', text: '#FFC86B' }
+      : { bg: 'rgba(184, 110, 0, 0.12)', text: '#9A5B00' };
+  }
+  return isDark
+    ? { bg: 'rgba(63, 181, 143, 0.20)', text: '#5ED4AA' }
+    : { bg: 'rgba(20, 103, 83, 0.12)', text: '#146753' };
+}
+
 export function LibraryScreen({
   onOpenEditor,
 }: {
   onOpenEditor: (scoreId: string) => void;
 }) {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const insets = useSafeAreaInsets();
   const {
     scores,
+    setlists,
     loadError,
     retryLoad,
     addScore,
     cloneScore,
     deleteScore,
+    togglePinScore,
     openExport,
     openPerformanceForScore,
     openScan,
   } = useAppState();
 
   const [query, setQuery] = useState('');
+  const [filterMode, setFilterMode] = useState<FilterMode>('all');
+  const [sortMode, setSortMode] = useState<SortMode>('recent');
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [scoreMenuTarget, setScoreMenuTarget] = useState<Score | null>(null);
+
+  // Most recently updated score for the featured "Continue" Apple Books-style card
+  const latestScore = useMemo(() => {
+    if (!scores || scores.length === 0) return null;
+    return [...scores].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0];
+  }, [scores]);
 
   const filteredScores = useMemo(() => {
     if (!scores) return [];
     const q = query.trim().toLowerCase();
-    if (!q) return scores;
-    return scores.filter(s => {
+    let list = scores.filter(s => {
+      if (filterMode === 'pinned' && !s.pinned) return false;
+      if (!q) return true;
       const title = (s.title || '').toLowerCase();
       const composer = (s.composer || '').toLowerCase();
       const key = keyLabel(s.key).toLowerCase();
-      return title.includes(q) || composer.includes(q) || key.includes(q);
+      const opening = extractOpeningLyrics(s, 10).toLowerCase();
+      return title.includes(q) || composer.includes(q) || key.includes(q) || opening.includes(q);
     });
-  }, [scores, query]);
+
+    list = [...list].sort((a, b) => {
+      // Pinned songs always float to top
+      if (Boolean(a.pinned) !== Boolean(b.pinned)) {
+        return a.pinned ? -1 : 1;
+      }
+      if (sortMode === 'title') {
+        return (a.title || '').localeCompare(b.title || '', 'vi');
+      }
+      if (sortMode === 'key') {
+        return keyLabel(a.key).localeCompare(keyLabel(b.key), 'vi');
+      }
+      return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+    });
+
+    return list;
+  }, [scores, query, filterMode, sortMode]);
 
   const addMenuItems: ActionMenuItem[] = [
     {
@@ -104,8 +159,19 @@ export function LibraryScreen({
     }
   }
 
+  function cycleSortMode() {
+    hapticSelect();
+    setSortMode(prev => (prev === 'recent' ? 'title' : prev === 'title' ? 'key' : 'recent'));
+  }
+
   function buildScoreMenuItems(item: Score): ActionMenuItem[] {
     return [
+      {
+        id: 'pin',
+        label: item.pinned ? 'Bỏ ghim khỏi đầu trang' : 'Ghim lên đầu thư viện',
+        icon: item.pinned ? 'star' : 'starFilled',
+        onPress: () => togglePinScore(item.id),
+      },
       {
         id: 'perform',
         label: 'Trình diễn',
@@ -128,7 +194,7 @@ export function LibraryScreen({
       {
         id: 'export',
         label: 'Xuất & In',
-        subtitle: 'PDF, tệp nhạc (.xml), sao lưu (.json)',
+        subtitle: 'PDF, văn bản Zalo, .xml, .json',
         icon: 'share',
         onPress: () => openExport(item),
       },
@@ -150,6 +216,9 @@ export function LibraryScreen({
     }
   }
 
+  const latestOpening = latestScore ? extractOpeningLyrics(latestScore, 10) : '';
+  const showHero = Boolean(latestScore) && query.trim().length === 0 && filterMode === 'all';
+
   return (
     <View style={[styles.root, { backgroundColor: colors.groupedBg }]}>
       <ScrollView
@@ -157,7 +226,7 @@ export function LibraryScreen({
           styles.scrollContent,
           {
             paddingTop: Platform.OS === 'ios' ? insets.top + spacing.sm : spacing.lg,
-            paddingBottom: spacing.xxxl + 40,
+            paddingBottom: spacing.xxxl + 56,
           },
         ]}
         keyboardShouldPersistTaps="handled"
@@ -165,12 +234,20 @@ export function LibraryScreen({
       >
         {/* Apple Large Title Header */}
         <View style={styles.headerRow}>
-          <Text
-            style={[styles.largeTitle, { color: colors.label }]}
-            accessibilityRole="header"
-          >
-            Thư viện
-          </Text>
+          <View style={{ flex: 1 }}>
+            <Text
+              style={[styles.largeTitle, { color: colors.label }]}
+              accessibilityRole="header"
+            >
+              Thư viện
+            </Text>
+            {scores && scores.length > 0 ? (
+              <Text style={[styles.headerSub, { color: colors.secondaryLabel }]}>
+                {scores.length} bản nhạc
+                {setlists.length > 0 ? ` · ${setlists.length} danh sách hát` : ''}
+              </Text>
+            ) : null}
+          </View>
           <Pressable
             testID="library-add-button"
             onPress={handlePressAdd}
@@ -187,29 +264,179 @@ export function LibraryScreen({
           </Pressable>
         </View>
 
-        {/* iOS Search Field */}
-        {scores && scores.length > 0 ? (
-          <View style={[styles.searchBox, { backgroundColor: colors.fill }]}>
-            <AppIcon name="search" size={17} color={colors.secondaryLabel} />
-            <TextInput
-              testID="library-search-input"
-              value={query}
-              onChangeText={setQuery}
-              placeholder="Tìm bài hát, tác giả, giọng…"
-              placeholderTextColor={colors.tertiaryLabel}
-              style={[styles.searchInput, { color: colors.label }]}
-              clearButtonMode="while-editing"
-              returnKeyType="search"
-            />
-            {query.length > 0 && Platform.OS !== 'ios' ? (
-              <Pressable
-                onPress={() => setQuery('')}
-                hitSlop={8}
-                accessibilityLabel="Xóa từ khóa"
-              >
-                <AppIcon name="close" size={16} color={colors.secondaryLabel} />
-              </Pressable>
+        {/* Featured "Continue Recent" Card (Apple Books / Apple Music style) */}
+        {showHero && latestScore ? (
+          <View
+            style={[
+              styles.heroCard,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.separator,
+              },
+            ]}
+          >
+            <View style={styles.heroTopRow}>
+              <View style={[styles.heroEyebrowPill, { backgroundColor: colors.tintSoft }]}>
+                <AppIcon name="musicNotes" size={12} color={colors.tint} />
+                <Text style={[styles.heroEyebrowText, { color: colors.tint }]}>
+                  TIẾP TỤC BÀI GẦN NHẤT
+                </Text>
+              </View>
+              <Text style={[styles.heroMetaChip, { color: colors.secondaryLabel }]}>
+                {shortKeyLabel(latestScore.key)} · {latestScore.meter}
+              </Text>
+            </View>
+
+            <Text style={[styles.heroTitle, { color: colors.label }]} numberOfLines={2}>
+              {latestScore.title.trim() || 'Bản nhạc chưa đặt tên'}
+            </Text>
+            {latestOpening ? (
+              <Text style={[styles.heroLyrics, { color: colors.secondaryLabel }]} numberOfLines={1}>
+                “{latestOpening}”
+              </Text>
             ) : null}
+
+            <View style={styles.heroActions}>
+              <View style={{ flex: 1 }}>
+                <AppleButton
+                  testID="hero-continue-edit"
+                  label="Soạn tiếp"
+                  icon="edit"
+                  onPress={() => onOpenEditor(latestScore.id)}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <AppleButton
+                  testID="hero-continue-perform"
+                  label="Trình diễn"
+                  icon="stage"
+                  variant="tinted"
+                  onPress={() => openPerformanceForScore(latestScore.id)}
+                />
+              </View>
+            </View>
+          </View>
+        ) : null}
+
+        {/* 2 Quick-Action Cards */}
+        {scores && scores.length > 0 && query.trim().length === 0 ? (
+          <View style={styles.quickRow}>
+            <Pressable
+              testID="quick-create-score"
+              onPress={() => {
+                hapticLight();
+                const created = addScore();
+                onOpenEditor(created.id);
+              }}
+              style={({ pressed }) => [
+                styles.quickCard,
+                { backgroundColor: colors.surface, borderColor: colors.separator },
+                pressed && { opacity: 0.78 },
+              ]}
+              accessibilityRole="button"
+            >
+              <View style={[styles.quickIconWrap, { backgroundColor: colors.tintSoft }]}>
+                <AppIcon name="plus" size={18} color={colors.tint} weight="semibold" />
+              </View>
+              <Text style={[styles.quickTitle, { color: colors.label }]}>Tạo bản nhạc</Text>
+              <Text style={[styles.quickSub, { color: colors.secondaryLabel }]} numberOfLines={1}>
+                Chép nốt & hợp âm
+              </Text>
+            </Pressable>
+
+            <Pressable
+              testID="quick-scan-score"
+              onPress={() => {
+                hapticLight();
+                openScan(null);
+              }}
+              style={({ pressed }) => [
+                styles.quickCard,
+                { backgroundColor: colors.surface, borderColor: colors.separator },
+                pressed && { opacity: 0.78 },
+              ]}
+              accessibilityRole="button"
+            >
+              <View
+                style={[
+                  styles.quickIconWrap,
+                  {
+                    backgroundColor: isDark
+                      ? 'rgba(255, 180, 67, 0.18)'
+                      : 'rgba(184, 110, 0, 0.12)',
+                  },
+                ]}
+              >
+                <AppIcon
+                  name="camera"
+                  size={18}
+                  color={isDark ? '#FFC86B' : '#9A5B00'}
+                  weight="semibold"
+                />
+              </View>
+              <Text style={[styles.quickTitle, { color: colors.label }]}>Quét ảnh / PDF</Text>
+              <Text style={[styles.quickSub, { color: colors.secondaryLabel }]} numberOfLines={1}>
+                Hoặc mở .xml, .json
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {/* Search + Filter & Sort Bar */}
+        {scores && scores.length > 0 ? (
+          <View style={styles.controlsCol}>
+            <View style={[styles.searchBox, { backgroundColor: colors.fill }]}>
+              <AppIcon name="search" size={17} color={colors.secondaryLabel} />
+              <TextInput
+                testID="library-search-input"
+                value={query}
+                onChangeText={setQuery}
+                placeholder="Tìm tên bài, lời mở đầu, giọng…"
+                placeholderTextColor={colors.tertiaryLabel}
+                style={[styles.searchInput, { color: colors.label }]}
+                clearButtonMode="while-editing"
+                returnKeyType="search"
+              />
+              {query.length > 0 && Platform.OS !== 'ios' ? (
+                <Pressable
+                  onPress={() => setQuery('')}
+                  hitSlop={8}
+                  accessibilityLabel="Xóa từ khóa"
+                >
+                  <AppIcon name="close" size={16} color={colors.secondaryLabel} />
+                </Pressable>
+              ) : null}
+            </View>
+
+            <View style={styles.filterRow}>
+              <View style={{ flex: 1 }}>
+                <SegmentedControl
+                  options={FILTER_OPTIONS}
+                  value={filterMode}
+                  onChange={setFilterMode}
+                  testIDPrefix="library-filter"
+                />
+              </View>
+              <Pressable
+                testID="library-sort-button"
+                onPress={cycleSortMode}
+                style={({ pressed }) => [
+                  styles.sortBtn,
+                  { backgroundColor: colors.surface, borderColor: colors.separator },
+                  pressed && { opacity: 0.75 },
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel={`Sắp xếp: ${SORT_LABELS[sortMode]}`}
+              >
+                <AppIcon name="sort" size={15} color={colors.tint} />
+                <Text
+                  style={[styles.sortText, { color: colors.label }]}
+                  maxFontSizeMultiplier={MAX_FONT_SCALE_CHROME}
+                >
+                  {SORT_LABELS[sortMode]}
+                </Text>
+              </Pressable>
+            </View>
           </View>
         ) : null}
 
@@ -261,7 +488,9 @@ export function LibraryScreen({
         ) : filteredScores.length === 0 ? (
           <View style={styles.noMatchWrap}>
             <Text style={[styles.noMatchText, { color: colors.secondaryLabel }]}>
-              Không tìm thấy bài hát phù hợp với "{query.trim()}".
+              {filterMode === 'pinned'
+                ? 'Chưa có bản nhạc nào được ghim. Chạm biểu tượng ngôi sao để ghim bài hay dùng.'
+                : `Không tìm thấy bài hát phù hợp với "${query.trim()}".`}
             </Text>
           </View>
         ) : (
@@ -269,12 +498,9 @@ export function LibraryScreen({
             {filteredScores.map((item, idx) => {
               const isLast = idx === filteredScores.length - 1;
               const dateStr = item.updatedAt ? formatDate(item.updatedAt) : '';
-              const meta = [
-                keyLabel(item.key),
-                `Nhịp ${item.meter}`,
-                `${item.measures.length} ô`,
-                dateStr,
-              ]
+              const opening = extractOpeningLyrics(item, 7);
+              const badge = keyBadgeColors(item.key.mode, isDark);
+              const meta = [`Nhịp ${item.meter}`, `${item.measures.length} ô`, dateStr]
                 .filter(Boolean)
                 .join(' · ');
 
@@ -298,6 +524,17 @@ export function LibraryScreen({
                   accessibilityRole="button"
                   accessibilityLabel={item.title.trim() || 'Bản nhạc chưa đặt tên'}
                 >
+                  {/* Harmonious Key Badge */}
+                  <View style={[styles.keyBadge, { backgroundColor: badge.bg }]}>
+                    <Text
+                      style={[styles.keyBadgeText, { color: badge.text }]}
+                      numberOfLines={1}
+                      maxFontSizeMultiplier={MAX_FONT_SCALE_CHROME}
+                    >
+                      {shortKeyLabel(item.key)}
+                    </Text>
+                  </View>
+
                   <View style={styles.scoreTextCol}>
                     <Text
                       style={[styles.scoreTitle, { color: colors.label }]}
@@ -305,31 +542,43 @@ export function LibraryScreen({
                     >
                       {item.title.trim() || 'Bản nhạc chưa đặt tên'}
                     </Text>
+                    {opening ? (
+                      <Text
+                        style={[styles.scoreOpening, { color: colors.secondaryLabel }]}
+                        numberOfLines={1}
+                      >
+                        {opening}
+                      </Text>
+                    ) : null}
                     <Text
-                      style={[styles.scoreMeta, { color: colors.secondaryLabel }]}
+                      style={[styles.scoreMeta, { color: colors.tertiaryLabel }]}
                       numberOfLines={1}
                     >
                       {meta}
                     </Text>
                   </View>
 
+                  {/* 1-tap Star Pin button */}
                   <Pressable
-                    testID={`library-score-play-${idx}`}
+                    testID={`library-score-pin-${idx}`}
                     onPress={e => {
                       e.stopPropagation();
-                      hapticLight();
-                      openPerformanceForScore(item.id);
+                      hapticSelect();
+                      togglePinScore(item.id);
                     }}
                     hitSlop={4}
                     style={({ pressed }) => [
-                      styles.rowActionBtn,
-                      { backgroundColor: colors.tintSoft },
-                      pressed && { opacity: 0.7 },
+                      styles.rowPinBtn,
+                      pressed && { opacity: 0.65 },
                     ]}
                     accessibilityRole="button"
-                    accessibilityLabel={`Trình diễn ${item.title.trim() || 'bản nhạc'}`}
+                    accessibilityLabel={item.pinned ? 'Bỏ ghim' : 'Ghim lên đầu'}
                   >
-                    <AppIcon name="stage" size={17} color={colors.tint} />
+                    <AppIcon
+                      name={item.pinned ? 'starFilled' : 'star'}
+                      size={18}
+                      color={item.pinned ? '#E5A00D' : colors.tertiaryLabel}
+                    />
                   </Pressable>
 
                   <Pressable
@@ -379,9 +628,7 @@ export function LibraryScreen({
 }
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-  },
+  root: { flex: 1 },
   scrollContent: {
     paddingHorizontal: spacing.lg,
     gap: spacing.lg,
@@ -394,9 +641,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingTop: spacing.xs,
+    gap: spacing.md,
   },
   largeTitle: {
     ...typeScale.largeTitle,
+  },
+  headerSub: {
+    ...typeScale.footnote,
+    marginTop: 2,
   },
   addIconBtn: {
     width: TOUCH_MIN,
@@ -404,6 +656,79 @@ const styles = StyleSheet.create({
     borderRadius: radii.pill,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  heroCard: {
+    borderRadius: radii.sheet,
+    padding: spacing.lg,
+    gap: spacing.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  heroTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  heroEyebrowPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: 4,
+    borderRadius: radii.pill,
+  },
+  heroEyebrowText: {
+    ...typeScale.caption2,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+  },
+  heroMetaChip: {
+    ...typeScale.caption1,
+    fontWeight: '600',
+  },
+  heroTitle: {
+    fontFamily: uiFonts.songTitle,
+    fontSize: 22,
+    lineHeight: 28,
+    marginTop: 2,
+  },
+  heroLyrics: {
+    ...typeScale.subheadline,
+    fontStyle: 'italic',
+  },
+  heroActions: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: spacing.sm,
+  },
+  quickRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  quickCard: {
+    flex: 1,
+    borderRadius: radii.card,
+    padding: spacing.md,
+    gap: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  quickIconWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: radii.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  quickTitle: {
+    ...typeScale.headline,
+    fontSize: 15,
+  },
+  quickSub: {
+    ...typeScale.caption1,
+  },
+  controlsCol: {
+    gap: spacing.sm,
   },
   searchBox: {
     flexDirection: 'row',
@@ -417,6 +742,24 @@ const styles = StyleSheet.create({
     ...typeScale.body,
     flex: 1,
     paddingVertical: spacing.sm,
+  },
+  filterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  sortBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    minHeight: 38,
+    paddingHorizontal: spacing.md,
+    borderRadius: radii.button,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  sortText: {
+    ...typeScale.footnote,
+    fontWeight: '600',
   },
   loadingWrap: {
     paddingVertical: spacing.xxxl,
@@ -466,36 +809,52 @@ const styles = StyleSheet.create({
   },
   noMatchWrap: {
     paddingVertical: spacing.xxl,
+    paddingHorizontal: spacing.lg,
     alignItems: 'center',
   },
   noMatchText: {
     ...typeScale.subheadline,
+    textAlign: 'center',
   },
   scoreRow: {
-    minHeight: 64,
-    paddingLeft: spacing.lg,
-    paddingRight: spacing.sm,
+    minHeight: 72,
+    paddingLeft: spacing.md,
+    paddingRight: spacing.xs,
     paddingVertical: spacing.md,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
+    gap: spacing.md,
+  },
+  keyBadge: {
+    width: 44,
+    height: 44,
+    borderRadius: radii.button,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+  },
+  keyBadgeText: {
+    ...typeScale.footnote,
+    fontWeight: '700',
   },
   scoreTextCol: {
     flex: 1,
-    gap: 3,
+    gap: 2,
   },
   scoreTitle: {
     fontFamily: uiFonts.songTitle,
-    fontSize: 18,
-    lineHeight: 23,
+    fontSize: 17,
+    lineHeight: 22,
   },
-  scoreMeta: {
+  scoreOpening: {
     ...typeScale.footnote,
   },
-  rowActionBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: radii.button,
+  scoreMeta: {
+    ...typeScale.caption1,
+  },
+  rowPinBtn: {
+    width: 38,
+    height: TOUCH_MIN,
     alignItems: 'center',
     justifyContent: 'center',
   },

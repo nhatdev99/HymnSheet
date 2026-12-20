@@ -12,6 +12,12 @@ const DISPLAY_SETTINGS_KEY = 'hymnsheet:display:v1';
 export type MusicFontId = 'Bravura' | 'Leland' | 'Petaluma';
 export type MeasuresPerRowSetting = 'auto' | 2 | 3 | 4 | 5 | 6;
 export type AppThemeMode = 'system' | 'light' | 'dark';
+export type VolumeLevel = 'soft' | 'normal' | 'loud';
+export type ArpeggioPatternSetting = 'up-down' | 'ballad' | 'alberti' | 'guitar-strum';
+
+export function volumeLevelToGain(level: VolumeLevel): number {
+  return level === 'soft' ? 0.65 : level === 'loud' ? 1.25 : 1.0;
+}
 
 export type DisplaySettings = {
   appTheme: AppThemeMode;
@@ -25,8 +31,11 @@ export type DisplaySettings = {
   chordDensity: ChordDensity;
   playbackInstrument: PlaybackInstrument;
   playbackArpeggio: boolean;
+  playbackArpeggioPattern: ArpeggioPatternSetting;
   playbackMelody: boolean;
   playbackChords: boolean;
+  playbackMelodyVolume: VolumeLevel;
+  playbackChordVolume: VolumeLevel;
   playbackMetronome: boolean;
   playbackCountIn: boolean;
   playbackTapAudition: boolean;
@@ -45,8 +54,11 @@ export const DEFAULT_DISPLAY_SETTINGS: DisplaySettings = {
   chordDensity: 'auto',
   playbackInstrument: 'piano',
   playbackArpeggio: false,
+  playbackArpeggioPattern: 'up-down',
   playbackMelody: true,
   playbackChords: true,
+  playbackMelodyVolume: 'normal',
+  playbackChordVolume: 'normal',
   playbackMetronome: false,
   playbackCountIn: true,
   playbackTapAudition: true,
@@ -144,6 +156,21 @@ export async function loadDisplaySettings(): Promise<DisplaySettings> {
     const rm = parsed.playbackRunMode;
     const validRunMode: PlaybackRunMode =
       rm === 'page' || rm === 'ribbon' ? rm : DEFAULT_DISPLAY_SETTINGS.playbackRunMode;
+    const ap = parsed.playbackArpeggioPattern;
+    const validArpPattern: ArpeggioPatternSetting =
+      ap === 'up-down' || ap === 'ballad' || ap === 'alberti' || ap === 'guitar-strum'
+        ? ap
+        : DEFAULT_DISPLAY_SETTINGS.playbackArpeggioPattern;
+    const mv = parsed.playbackMelodyVolume;
+    const validMelodyVol: VolumeLevel =
+      mv === 'soft' || mv === 'normal' || mv === 'loud'
+        ? mv
+        : DEFAULT_DISPLAY_SETTINGS.playbackMelodyVolume;
+    const cv = parsed.playbackChordVolume;
+    const validChordVol: VolumeLevel =
+      cv === 'soft' || cv === 'normal' || cv === 'loud'
+        ? cv
+        : DEFAULT_DISPLAY_SETTINGS.playbackChordVolume;
     return {
       appTheme: validTheme,
       measuresPerRow: validMpr,
@@ -168,6 +195,7 @@ export async function loadDisplaySettings(): Promise<DisplaySettings> {
         typeof parsed.playbackArpeggio === 'boolean'
           ? parsed.playbackArpeggio
           : DEFAULT_DISPLAY_SETTINGS.playbackArpeggio,
+      playbackArpeggioPattern: validArpPattern,
       playbackMelody:
         typeof parsed.playbackMelody === 'boolean'
           ? parsed.playbackMelody
@@ -176,6 +204,8 @@ export async function loadDisplaySettings(): Promise<DisplaySettings> {
         typeof parsed.playbackChords === 'boolean'
           ? parsed.playbackChords
           : DEFAULT_DISPLAY_SETTINGS.playbackChords,
+      playbackMelodyVolume: validMelodyVol,
+      playbackChordVolume: validChordVol,
       playbackMetronome:
         typeof parsed.playbackMetronome === 'boolean'
           ? parsed.playbackMetronome

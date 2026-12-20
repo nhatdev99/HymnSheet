@@ -49,7 +49,16 @@ export type AppIconName =
   | 'arrowDown'
   | 'download'
   | 'sliders'
-  | 'grid';
+  | 'grid'
+  | 'star'
+  | 'starFilled'
+  | 'redo'
+  | 'book'
+  | 'ear'
+  | 'flame'
+  | 'sort'
+  | 'backup'
+  | 'handTap';
 
 type IconSpec = {
   sf: SFSymbol;
@@ -103,6 +112,15 @@ const ICON_MAP: Record<AppIconName, IconSpec> = {
   download: { sf: 'arrow.down.circle', ion: 'cloud-download-outline' },
   sliders: { sf: 'slider.horizontal.3', ion: 'options-outline' },
   grid: { sf: 'square.grid.2x2', ion: 'grid-outline' },
+  star: { sf: 'star', ion: 'star-outline' },
+  starFilled: { sf: 'star.fill', ion: 'star' },
+  redo: { sf: 'arrow.uturn.forward', ion: 'arrow-redo-outline' },
+  book: { sf: 'book.pages', ion: 'book-outline' },
+  ear: { sf: 'ear.and.waveform', ion: 'headset-outline' },
+  flame: { sf: 'flame.fill', ion: 'flame' },
+  sort: { sf: 'arrow.up.arrow.down', ion: 'swap-vertical-outline' },
+  backup: { sf: 'externaldrive.badge.icloud', ion: 'archive-outline' },
+  handTap: { sf: 'hand.tap', ion: 'finger-print-outline' },
 };
 
 export function AppIcon({

@@ -8,14 +8,21 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { UserGuideSheet } from '../components/UserGuideSheet';
 import type { PlaybackInstrument } from '../score';
 import {
   AppThemeMode,
+  ArpeggioPatternSetting,
   MEASURES_PER_ROW_OPTIONS,
   MUSIC_FONT_OPTIONS,
   musicFontAscentRatio,
   STAFF_SCALE_OPTIONS,
+  VolumeLevel,
 } from '../services/displaySettings';
+import {
+  exportFullLibraryBackup,
+  pickAndParseLibraryBackup,
+} from '../services/libraryBackup';
 import {
   deleteOfflinePack,
   downloadOfflinePack,
@@ -48,15 +55,42 @@ const INSTRUMENT_OPTIONS: readonly { value: PlaybackInstrument; label: string }[
   { value: 'guitar', label: 'Guitar' },
 ];
 
+const ARPEGGIO_PATTERN_OPTIONS: readonly { value: ArpeggioPatternSetting; label: string }[] = [
+  { value: 'up-down', label: 'Lên-xuống' },
+  { value: 'ballad', label: 'Ballad' },
+  { value: 'alberti', label: 'Cổ điển' },
+  { value: 'guitar-strum', label: 'Quạt đàn' },
+];
+
+const VOLUME_OPTIONS: readonly { value: VolumeLevel; label: string }[] = [
+  { value: 'soft', label: 'Nhỏ' },
+  { value: 'normal', label: 'Vừa' },
+  { value: 'loud', label: 'Lớn' },
+];
+
 function formatMb(bytes: number): string {
   const mb = bytes / (1024 * 1024);
   return `${Math.max(1, Math.round(mb))} MB`;
 }
 
-export function SettingsScreen() {
+export function SettingsScreen({
+  onReplayOnboarding,
+}: {
+  onReplayOnboarding?: () => void;
+}) {
   const { colors } = useAppTheme();
   const insets = useSafeAreaInsets();
-  const { displaySettings, setDisplaySettings } = useAppState();
+  const {
+    scores,
+    setlists,
+    displaySettings,
+    setDisplaySettings,
+    restoreLibraryBackup,
+    showToast,
+  } = useAppState();
+
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
 
   const [pack, setPack] = useState<OfflinePackStatus | null>(null);
   const [downloading, setDownloading] = useState(false);
@@ -279,6 +313,57 @@ export function SettingsScreen() {
               />
             }
           />
+          {displaySettings.playbackArpeggio ? (
+            <View
+              style={[
+                styles.segmentPad,
+                { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.separator },
+              ]}
+            >
+              <Text style={[styles.subLabel, { color: colors.secondaryLabel }]}>Kiểu rải âm</Text>
+              <SegmentedControl
+                options={ARPEGGIO_PATTERN_OPTIONS}
+                value={displaySettings.playbackArpeggioPattern}
+                onChange={playbackArpeggioPattern =>
+                  setDisplaySettings({ ...displaySettings, playbackArpeggioPattern })
+                }
+              />
+            </View>
+          ) : null}
+          <View
+            style={[
+              styles.segmentPad,
+              { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.separator },
+            ]}
+          >
+            <Text style={[styles.subLabel, { color: colors.secondaryLabel }]}>
+              Âm lượng giai điệu
+            </Text>
+            <SegmentedControl
+              options={VOLUME_OPTIONS}
+              value={displaySettings.playbackMelodyVolume}
+              onChange={playbackMelodyVolume =>
+                setDisplaySettings({ ...displaySettings, playbackMelodyVolume })
+              }
+            />
+          </View>
+          <View
+            style={[
+              styles.segmentPad,
+              { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.separator },
+            ]}
+          >
+            <Text style={[styles.subLabel, { color: colors.secondaryLabel }]}>
+              Âm lượng đệm đàn
+            </Text>
+            <SegmentedControl
+              options={VOLUME_OPTIONS}
+              value={displaySettings.playbackChordVolume}
+              onChange={playbackChordVolume =>
+                setDisplaySettings({ ...displaySettings, playbackChordVolume })
+              }
+            />
+          </View>
           <ListRow
             title="Đếm nhịp trước khi phát"
             trailing={
@@ -301,6 +386,75 @@ export function SettingsScreen() {
                 }
               />
             }
+          />
+        </GroupedSection>
+
+        {/* Full Library Backup & Restore */}
+        <GroupedSection
+          title="Sao lưu & Khôi phục thư viện"
+          footer="Lưu toàn bộ bản nhạc và danh sách hát ra 1 tệp .json để dễ dàng chuyển máy hoặc khôi phục khi cài lại ứng dụng."
+        >
+          <ListRow
+            title="Sao lưu toàn bộ thư viện (.json)"
+            subtitle={`${(scores ?? []).length} bản nhạc · ${setlists.length} danh sách hát`}
+            icon="backup"
+            chevron
+            trailing={backupBusy ? <ActivityIndicator color={colors.tint} /> : null}
+            onPress={async () => {
+              if (backupBusy) return;
+              setBackupBusy(true);
+              try {
+                await exportFullLibraryBackup(scores ?? [], setlists);
+                showToast('Đã xuất tệp sao lưu toàn bộ thư viện.');
+              } catch (err) {
+                showToast(
+                  err instanceof Error ? err.message : 'Không thể xuất tệp sao lưu lúc này.',
+                );
+              } finally {
+                setBackupBusy(false);
+              }
+            }}
+          />
+          <ListRow
+            title="Khôi phục từ tệp sao lưu (.json)"
+            subtitle="Gộp thêm bài hát và danh sách hát chưa có trên máy"
+            icon="folder"
+            chevron
+            isLast
+            onPress={async () => {
+              if (backupBusy) return;
+              setBackupBusy(true);
+              try {
+                const parsed = await pickAndParseLibraryBackup();
+                if (!parsed) return;
+                const { addedScores, addedSetlists } = restoreLibraryBackup(
+                  parsed.scores,
+                  parsed.setlists,
+                );
+                showToast(
+                  `Đã khôi phục thêm ${addedScores} bản nhạc và ${addedSetlists} danh sách hát.`,
+                );
+              } catch (err) {
+                showToast(
+                  err instanceof Error ? err.message : 'Tệp sao lưu không hợp lệ.',
+                );
+              } finally {
+                setBackupBusy(false);
+              }
+            }}
+          />
+        </GroupedSection>
+
+        {/* Help & Guide */}
+        <GroupedSection title="Hỗ trợ & Hướng dẫn">
+          <ListRow
+            testID="settings-open-guide"
+            title="Hướng dẫn sử dụng"
+            subtitle="Cách chép nốt, rải lời, quét ảnh, bắt tông & sao lưu"
+            icon="book"
+            chevron
+            isLast
+            onPress={() => setGuideOpen(true)}
           />
         </GroupedSection>
 
@@ -404,6 +558,12 @@ export function SettingsScreen() {
           />
         </GroupedSection>
       </ScrollView>
+
+      <UserGuideSheet
+        visible={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        onReplayOnboarding={() => onReplayOnboarding?.()}
+      />
     </View>
   );
 }

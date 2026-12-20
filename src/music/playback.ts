@@ -103,11 +103,13 @@ export type PlaybackTimeline = {
 };
 
 export type AccompanimentStyle = 'block' | 'arpeggio';
+export type ArpeggioPattern = 'up-down' | 'ballad' | 'alberti' | 'guitar-strum';
 
 export type PlaybackTimelineOptions = {
   instrument?: PlaybackInstrument;
   /** 'block' = đánh cả hợp âm; 'arpeggio' = rải từng nốt của hợp âm */
   accompanimentStyle?: AccompanimentStyle;
+  arpeggioPattern?: ArpeggioPattern;
   startMeasureIndex?: number;
   loopRange?: PlaybackLoopRange | null;
   expandRepeats?: boolean;
@@ -356,6 +358,7 @@ export function realizeArpeggioSpan(
   span: RawChordSpan,
   instrument: PlaybackInstrument,
   meter: Meter,
+  arpeggioPattern: ArpeggioPattern = 'up-down',
 ): PlaybackChordEvent[] {
   const dur = span.endBeat - span.startBeat;
   if (dur <= 0.05 || span.midis.length === 0) return [];
@@ -366,13 +369,70 @@ export function realizeArpeggioSpan(
   const L = (i: number) => ladder[Math.min(i, ladder.length - 1)];
   const baseVel = Math.max(0.58, Math.min(0.86, span.velocity * 0.94));
 
+  // Guitar Strum pattern: rhythmic down / down-up / up-down-up rolled strums
+  if (arpeggioPattern === 'guitar-strum') {
+    const out: PlaybackChordEvent[] = [];
+    const step = 0.5;
+    // Active eighth-note slots in a bar (0-indexed)
+    const slots =
+      meter === '2/4'
+        ? [0, 2, 3]
+        : meter === '3/4' || meter === '6/8'
+          ? [0, 2, 3, 4, 5]
+          : [0, 2, 3, 5, 6, 7];
+    const barSlots = meter === '2/4' ? 4 : meter === '3/4' || meter === '6/8' ? 6 : 8;
+    let k = 0;
+    for (let t = span.startBeat; t < span.endBeat - 0.1; t += step, k++) {
+      const gridIdx = Math.round((t - span.measureStartBeat) / step);
+      const slot = ((gridIdx % barSlots) + barSlots) % barSlots;
+      if (k > 0 && !slots.includes(slot)) continue;
+      const isDownStrong = k === 0 || slot === 0;
+      const isUpStroke = slot % 2 === 1;
+      const midis = isDownStrong
+        ? span.midis
+        : isUpStroke
+          ? [...upper].reverse()
+          : upper;
+      out.push({
+        kind: 'chord',
+        startBeat: t,
+        durationBeats: Math.max(0.35, Math.min(span.endBeat - t, isDownStrong ? 1.5 : 0.75)),
+        midis,
+        velocity: isDownStrong ? baseVel * 0.98 : isUpStroke ? baseVel * 0.72 : baseVel * 0.84,
+        strumMs: isDownStrong ? 18 : isUpStroke ? 10 : 14,
+        measureIndex: span.measureIndex,
+        entryIndex: span.entryIndex,
+        symbol: span.symbol,
+      });
+    }
+    return out;
+  }
+
   // Pattern indices: -1 = bass, n >= 0 = ladder[n]
-  const pattern =
-    meter === '2/4'
-      ? [-1, 0, 1, 0]
-      : meter === '4/4'
-        ? [-1, 0, 1, 2, 1, 0, 1, 0]
-        : [-1, 0, 1, 2, 1, 0]; // 3/4 and 6/8 (6 eighths per bar)
+  let pattern: number[];
+  if (arpeggioPattern === 'ballad') {
+    pattern =
+      meter === '2/4'
+        ? [-1, 0, 1, 2]
+        : meter === '4/4'
+          ? [-1, 0, 1, 2, 0, 1, 2, 1]
+          : [-1, 0, 1, 2, 1, 2];
+  } else if (arpeggioPattern === 'alberti') {
+    pattern =
+      meter === '2/4'
+        ? [-1, 2, 1, 2]
+        : meter === '4/4'
+          ? [-1, 2, 1, 2, -1, 2, 1, 2]
+          : [-1, 2, 1, 2, 1, 2];
+  } else {
+    // 'up-down'
+    pattern =
+      meter === '2/4'
+        ? [-1, 0, 1, 0]
+        : meter === '4/4'
+          ? [-1, 0, 1, 2, 1, 0, 1, 0]
+          : [-1, 0, 1, 2, 1, 0];
+  }
 
   const ring = instrument === 'organ' ? 4 : instrument === 'guitar' ? 2.5 : 2.0;
   const step = 0.5;
@@ -859,10 +919,11 @@ export function buildPlaybackTimeline(
   }
 
   // Realize all chord spans using the selected instrument & meter accompaniment style
+  const arpeggioPattern: ArpeggioPattern = options?.arpeggioPattern ?? 'up-down';
   for (const span of rawChordSpans) {
     const realized =
       accompanimentStyle === 'arpeggio'
-        ? realizeArpeggioSpan(span, instrument, score.meter)
+        ? realizeArpeggioSpan(span, instrument, score.meter, arpeggioPattern)
         : realizeAccompanimentSpan(span, instrument, score.meter);
     events.push(...realized);
   }

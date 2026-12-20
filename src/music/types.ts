@@ -115,6 +115,7 @@ export type Score = {
   meter: Meter;
   key: KeySignature;
   pickup?: boolean;
+  pinned?: boolean;
   verseCount: number;
   measures: Measure[];
   updatedAt?: number;

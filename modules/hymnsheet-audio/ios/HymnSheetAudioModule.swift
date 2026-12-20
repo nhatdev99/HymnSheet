@@ -179,7 +179,14 @@ private final class HymnSheetAudioEngine: @unchecked Sendable {
     }
   }
 
-  func noteOn(midi: Int, velocity: Double, instrument: String, durationMs: Double, isChord: Bool) {
+  func noteOn(
+    midi: Int,
+    velocity: Double,
+    instrument: String,
+    durationMs: Double,
+    isChord: Bool,
+    delayMs: Double = 0
+  ) {
     queue.async { [weak self] in
       guard let self else { return }
       self.configureSessionAndGraphIfNeeded()
@@ -201,10 +208,21 @@ private final class HymnSheetAudioEngine: @unchecked Sendable {
         self.melodyNoteTokens[clampedNote] = token
       }
 
-      sampler.startNote(clampedNote, withVelocity: clampedVel, onChannel: 0)
-
+      let startDelaySec = max(0.0, min(2.0, delayMs / 1000.0))
       let holdSec = max(0.06, min(10.0, durationMs / 1000.0))
-      self.queue.asyncAfter(deadline: .now() + holdSec) { [weak self] in
+
+      if startDelaySec <= 0.001 {
+        sampler.startNote(clampedNote, withVelocity: clampedVel, onChannel: 0)
+      } else {
+        self.queue.asyncAfter(deadline: .now() + startDelaySec) { [weak self] in
+          guard let self, self.generation == currentGen else { return }
+          let activeToken = isChord ? self.chordNoteTokens[clampedNote] : self.melodyNoteTokens[clampedNote]
+          guard activeToken == token else { return }
+          sampler.startNote(clampedNote, withVelocity: clampedVel, onChannel: 0)
+        }
+      }
+
+      self.queue.asyncAfter(deadline: .now() + startDelaySec + holdSec) { [weak self] in
         guard let self, self.generation == currentGen else { return }
         let activeToken = isChord ? self.chordNoteTokens[clampedNote] : self.melodyNoteTokens[clampedNote]
         guard activeToken == token else { return }
@@ -213,7 +231,14 @@ private final class HymnSheetAudioEngine: @unchecked Sendable {
     }
   }
 
-  func playChord(midis: [Int], velocity: Double, instrument: String, durationMs: Double, strumMs: Double) {
+  func playChord(
+    midis: [Int],
+    velocity: Double,
+    instrument: String,
+    durationMs: Double,
+    strumMs: Double,
+    delayMs: Double = 0
+  ) {
     guard !midis.isEmpty else { return }
     queue.async { [weak self] in
       guard let self else { return }
@@ -225,10 +250,11 @@ private final class HymnSheetAudioEngine: @unchecked Sendable {
       let clampedVel = UInt8(max(66, min(114, Int((velocity * 116.0).rounded()))))
       let holdSec = max(0.08, min(10.0, durationMs / 1000.0))
       let stepSec = max(0.0, min(0.06, strumMs / 1000.0))
+      let baseDelaySec = max(0.0, min(2.0, delayMs / 1000.0))
 
       for (idx, rawMidi) in midis.enumerated() {
         let note = UInt8(max(21, min(108, rawMidi)))
-        let delaySec = stepSec * Double(idx)
+        let delaySec = baseDelaySec + stepSec * Double(idx)
         self.noteTokenCounter &+= 1
         let token = self.noteTokenCounter
         self.chordNoteTokens[note] = token
@@ -249,15 +275,25 @@ private final class HymnSheetAudioEngine: @unchecked Sendable {
     }
   }
 
-  func playClick(accented: Bool) {
+  func playClick(accented: Bool, delayMs: Double = 0) {
     queue.async { [weak self] in
       guard let self else { return }
       self.configureSessionAndGraphIfNeeded()
-      guard let buf = accented ? self.accentClickBuffer : self.beatClickBuffer else { return }
-      if !self.clickPlayer.isPlaying {
-        self.clickPlayer.play()
+      let currentGen = self.generation
+      let startDelaySec = max(0.0, min(2.0, delayMs / 1000.0))
+      let trigger = { [weak self] in
+        guard let self, self.generation == currentGen else { return }
+        guard let buf = accented ? self.accentClickBuffer : self.beatClickBuffer else { return }
+        if !self.clickPlayer.isPlaying {
+          self.clickPlayer.play()
+        }
+        self.clickPlayer.scheduleBuffer(buf, at: nil, options: .interrupts, completionHandler: nil)
       }
-      self.clickPlayer.scheduleBuffer(buf, at: nil, options: .interrupts, completionHandler: nil)
+      if startDelaySec <= 0.001 {
+        trigger()
+      } else {
+        self.queue.asyncAfter(deadline: .now() + startDelaySec, execute: trigger)
+      }
     }
   }
 
@@ -292,28 +328,30 @@ public class HymnSheetAudioModule: Module {
       engine.warmUp(instrument: instrument)
     }
 
-    Function("noteOn") { (midi: Int, velocity: Double, instrument: String, durationMs: Double, isChord: Bool) in
+    Function("noteOn") { (midi: Int, velocity: Double, instrument: String, durationMs: Double, isChord: Bool, delayMs: Double?) in
       engine.noteOn(
         midi: midi,
         velocity: velocity,
         instrument: instrument,
         durationMs: durationMs,
-        isChord: isChord
+        isChord: isChord,
+        delayMs: delayMs ?? 0
       )
     }
 
-    Function("playChord") { (midis: [Int], velocity: Double, instrument: String, durationMs: Double, strumMs: Double) in
+    Function("playChord") { (midis: [Int], velocity: Double, instrument: String, durationMs: Double, strumMs: Double, delayMs: Double?) in
       engine.playChord(
         midis: midis,
         velocity: velocity,
         instrument: instrument,
         durationMs: durationMs,
-        strumMs: strumMs
+        strumMs: strumMs,
+        delayMs: delayMs ?? 0
       )
     }
 
-    Function("playClick") { (accented: Bool) in
-      engine.playClick(accented: accented)
+    Function("playClick") { (accented: Bool, delayMs: Double?) in
+      engine.playClick(accented: accented, delayMs: delayMs ?? 0)
     }
 
     Function("stopAll") {

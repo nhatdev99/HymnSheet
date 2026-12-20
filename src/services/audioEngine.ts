@@ -210,10 +210,10 @@ function playWebSynthNote(
   }
 }
 
-function playWebClick(accented: boolean): void {
+function playWebClick(accented: boolean, delayMs = 0): void {
   const ctx = ensureWebAudio();
   if (!ctx) return;
-  const now = ctx.currentTime;
+  const now = ctx.currentTime + Math.max(0, delayMs) / 1000;
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
   osc.type = 'sine';
@@ -240,12 +240,13 @@ export function playMelodyNote(
   velocity: number,
   instrument: PlaybackInstrument,
   durationMs: number,
+  delayMs = 0,
 ): void {
   if (isNativeAudioAvailable()) {
-    playNativeNote(midi, velocity, instrument, durationMs, false);
+    playNativeNote(midi, velocity, instrument, durationMs, false, delayMs);
     return;
   }
-  playWebSynthNote(midi, velocity, instrument, durationMs, false, 0);
+  playWebSynthNote(midi, velocity, instrument, durationMs, false, delayMs);
 }
 
 export function playAccompanimentChord(
@@ -254,23 +255,24 @@ export function playAccompanimentChord(
   instrument: PlaybackInstrument,
   durationMs: number,
   strumMs = 0,
+  delayMs = 0,
 ): void {
   if (midis.length === 0) return;
   if (isNativeAudioAvailable()) {
-    playNativeChord(midis, velocity, instrument, durationMs, strumMs);
+    playNativeChord(midis, velocity, instrument, durationMs, strumMs, delayMs);
     return;
   }
   midis.forEach((midi, idx) => {
-    playWebSynthNote(midi, velocity, instrument, durationMs, true, idx * strumMs);
+    playWebSynthNote(midi, velocity, instrument, durationMs, true, delayMs + idx * strumMs);
   });
 }
 
-export function playMetronomeClick(accented: boolean): void {
+export function playMetronomeClick(accented: boolean, delayMs = 0): void {
   if (isNativeAudioAvailable()) {
-    playNativeClick(accented);
+    playNativeClick(accented, delayMs);
     return;
   }
-  playWebClick(accented);
+  playWebClick(accented, delayMs);
 }
 
 export function stopAllAudio(): void {
@@ -290,4 +292,27 @@ export function auditionPitch(pitch: Pitch, instrument: PlaybackInstrument): voi
   const midi = pitchToMidi(pitch);
   const durationMs = instrument === 'organ' ? 380 : 420;
   playMelodyNote(midi, 0.72, instrument, durationMs);
+}
+
+export function keyTonicPc(fifths: number, mode: 'major' | 'minor'): number {
+  const majorPc = ((fifths * 7) % 12 + 12) % 12;
+  return mode === 'minor' ? (majorPc + 9) % 12 : majorPc;
+}
+
+/**
+ * Pitch Pipe (Bắt tông nhanh): plays a warm ~2.5s tonic chord + tonic melody note
+ * for the given key so singers/musicians can lock into the starting pitch immediately.
+ */
+export function playPitchPipe(
+  tonicPc: number,
+  mode: 'major' | 'minor',
+  instrument: PlaybackInstrument,
+): void {
+  const rootMidi = 60 + (((tonicPc % 12) + 12) % 12); // C4..B4
+  const bassMidi = rootMidi - 12; // C3..B3
+  const third = mode === 'minor' ? 3 : 4;
+  const chordMidis = [bassMidi, rootMidi, rootMidi + third, rootMidi + 7];
+  warmUpAudio(instrument);
+  playAccompanimentChord(chordMidis, 0.78, instrument, 2500, instrument === 'guitar' ? 24 : 14, 0);
+  playMelodyNote(rootMidi, 0.85, instrument, 2400, 180);
 }

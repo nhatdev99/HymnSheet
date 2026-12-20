@@ -1,6 +1,7 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Ellipse, Line, Path } from 'react-native-svg';
 import {
   Accidental,
   BaseDuration,
@@ -24,6 +25,49 @@ import {
 } from '../ui';
 
 export type EditorModeTab = 'notes' | 'lyrics' | 'chords' | 'symbols';
+
+function NoteDurationSvg({
+  duration,
+  color,
+}: {
+  duration: 8 | 4 | 2;
+  color: string;
+}) {
+  const isHalf = duration === 8;
+  const hasFlag = duration === 2;
+  return (
+    <Svg width={22} height={24} viewBox="0 0 22 24">
+      <Ellipse
+        cx={8.5}
+        cy={18}
+        rx={4.6}
+        ry={3.2}
+        transform="rotate(-20 8.5 18)"
+        fill={isHalf ? 'none' : color}
+        stroke={color}
+        strokeWidth={isHalf ? 1.8 : 0.8}
+      />
+      <Line
+        x1={12.6}
+        y1={17}
+        x2={12.6}
+        y2={4}
+        stroke={color}
+        strokeWidth={1.7}
+        strokeLinecap="round"
+      />
+      {hasFlag ? (
+        <Path
+          d="M12.6 4.2 C16.4 5.8 18.6 8.8 17.4 12.8"
+          fill="none"
+          stroke={color}
+          strokeWidth={1.8}
+          strokeLinecap="round"
+        />
+      ) : null}
+    </Svg>
+  );
+}
 
 type Props = {
   score: Score;
@@ -62,7 +106,7 @@ const TABS: readonly { id: EditorModeTab; label: string; icon: AppIconName }[] =
  * - Row 1: At most 7 evenly spaced 44pt buttons (zero horizontal scrolling!)
  * - Row 2: 4 mode tabs with SF Symbols & crisp labels
  */
-export function EditorToolbar({
+export const EditorToolbar = React.memo(function EditorToolbar({
   score,
   measureIndex,
   entryIndex,
@@ -74,7 +118,6 @@ export function EditorToolbar({
   activeVerse,
   chordStyle,
   chordDensity,
-  musicFont,
   onChangeTab,
   onOpenMoreSheet,
   onChooseDuration,
@@ -95,20 +138,24 @@ export function EditorToolbar({
   const dotAllowed = canDotDuration(activeDuration);
   const hasPitch = Boolean(selected?.pitch);
 
-  const quickChords = suggestChordsForMeasure(
-    score,
-    measureIndex,
-    chordStyle,
-    chordDensity,
-    entryIndex,
-  )
-    .map(c => c.symbol)
-    .slice(0, 4);
+  const quickChords = React.useMemo(() => {
+    if (activeTab !== 'chords') return [];
+    return suggestChordsForMeasure(
+      score,
+      measureIndex,
+      chordStyle,
+      chordDensity,
+      entryIndex,
+    )
+      .map(c => c.symbol)
+      .slice(0, 4);
+  }, [activeTab, score, measureIndex, chordStyle, chordDensity, entryIndex]);
 
   function renderToolButton(opts: {
     key: string;
     label: string;
     glyph?: string;
+    noteIcon?: 8 | 4 | 2;
     icon?: AppIconName;
     active?: boolean;
     destructive?: boolean;
@@ -146,17 +193,13 @@ export function EditorToolbar({
         accessibilityLabel={opts.label}
         accessibilityState={{ selected: Boolean(opts.active), disabled: Boolean(opts.disabled) }}
       >
-        {opts.icon ? (
+        {opts.noteIcon ? (
+          <NoteDurationSvg duration={opts.noteIcon} color={fg} />
+        ) : opts.icon ? (
           <AppIcon name={opts.icon} size={18} color={fg} />
         ) : opts.glyph ? (
           <Text
-            style={[
-              styles.glyphText,
-              {
-                color: fg,
-                fontFamily: opts.glyph.charCodeAt(0) >= 0xe000 ? musicFont : undefined,
-              },
-            ]}
+            style={[styles.glyphText, { color: fg }]}
             maxFontSizeMultiplier={MAX_FONT_SCALE_CHROME}
           >
             {opts.glyph}
@@ -182,28 +225,28 @@ export function EditorToolbar({
           {renderToolButton({
             key: 'dur-8',
             label: 'Nốt trắng',
-            glyph: '\uE1D3',
+            noteIcon: 8,
             active: activeDuration === 8,
             onPress: () => onChooseDuration(8),
           })}
           {renderToolButton({
             key: 'dur-4',
             label: 'Nốt đen',
-            glyph: '\uE1D5',
+            noteIcon: 4,
             active: activeDuration === 4,
             onPress: () => onChooseDuration(4),
           })}
           {renderToolButton({
             key: 'dur-2',
             label: 'Móc đơn',
-            glyph: '\uE1D7',
+            noteIcon: 2,
             active: activeDuration === 2,
             onPress: () => onChooseDuration(2),
           })}
           {renderToolButton({
             key: 'dot',
             label: 'Chấm dôi',
-            glyph: '·',
+            glyph: '•',
             active: activeDotted && dotAllowed,
             disabled: !dotAllowed,
             onPress: onToggleDotted,
@@ -402,7 +445,7 @@ export function EditorToolbar({
       </View>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   dock: {

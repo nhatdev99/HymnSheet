@@ -13,6 +13,7 @@ import {
 } from '../score';
 import { fonts, palette as p } from '../theme';
 import { Button } from './Button';
+import { ChordDiagram } from './ChordDiagram';
 
 const QUALITIES = [
   { id: '', label: 'Maj' },
@@ -148,9 +149,12 @@ export function ChordPanel({
   }
 
   const builtSymbol = `${root}${rootAcc}${quality}${bass ? `/${bass}` : ''}`;
+  const previewChordSymbol = targetEntry?.chord || builtSymbol || '';
 
   return (
     <View style={styles.container}>
+      {previewChordSymbol ? <ChordDiagram symbol={previewChordSymbol} /> : null}
+
       {/* Harmony Style & Density */}
       <View style={styles.section}>
         <Text style={styles.label}>Phong cách hòa âm</Text>

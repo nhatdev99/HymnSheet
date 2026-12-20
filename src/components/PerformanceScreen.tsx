@@ -35,7 +35,9 @@ import {
   DisplaySettings,
   MEASURES_PER_ROW_OPTIONS,
   STAFF_SCALE_OPTIONS,
+  volumeLevelToGain,
 } from '../services/displaySettings';
+import { playPitchPipe } from '../services/audioEngine';
 import { useKeepScreenAwake } from '../services/keepAwake';
 import {
   DEFAULT_PERFORMANCE_PREFS,
@@ -50,6 +52,7 @@ import {
   PlaybackController,
 } from '../services/playbackController';
 import { fonts, SHEET_THEMES, STAGE_THEME_OPTIONS, StageThemeId } from '../theme';
+import { CoachTipBanner } from './CoachTipBanner';
 import { PlaybackSheet } from './PlaybackSheet';
 import { AppIcon, hapticLight, hapticSelect, TOUCH_MIN } from '../ui';
 import { RunningNotesHandle, RunningNotesView } from './RunningNotesView';
@@ -228,6 +231,17 @@ export function PerformanceScreen({
   }, [displaySettings.playbackArpeggio]);
 
   useEffect(() => {
+    playbackRef.current?.setArpeggioPattern(displaySettings.playbackArpeggioPattern);
+  }, [displaySettings.playbackArpeggioPattern]);
+
+  useEffect(() => {
+    playbackRef.current?.setVolumeBalance(
+      volumeLevelToGain(displaySettings.playbackMelodyVolume),
+      volumeLevelToGain(displaySettings.playbackChordVolume),
+    );
+  }, [displaySettings.playbackMelodyVolume, displaySettings.playbackChordVolume]);
+
+  useEffect(() => {
     playbackRef.current?.setPlayMelody(displaySettings.playbackMelody);
   }, [displaySettings.playbackMelody]);
 
@@ -274,6 +288,9 @@ export function PerformanceScreen({
       bpm: playbackBpm,
       instrument: displaySettings.playbackInstrument,
       accompanimentStyle: displaySettings.playbackArpeggio ? 'arpeggio' : 'block',
+      arpeggioPattern: displaySettings.playbackArpeggioPattern,
+      melodyGain: volumeLevelToGain(displaySettings.playbackMelodyVolume),
+      chordGain: volumeLevelToGain(displaySettings.playbackChordVolume),
       playMelody: displaySettings.playbackMelody,
       playChords: displaySettings.playbackChords,
       playMetronome: displaySettings.playbackMetronome,
@@ -293,6 +310,9 @@ export function PerformanceScreen({
       bpm: playbackBpm,
       instrument: displaySettings.playbackInstrument,
       accompanimentStyle: displaySettings.playbackArpeggio ? 'arpeggio' : 'block',
+      arpeggioPattern: displaySettings.playbackArpeggioPattern,
+      melodyGain: volumeLevelToGain(displaySettings.playbackMelodyVolume),
+      chordGain: volumeLevelToGain(displaySettings.playbackChordVolume),
       playMelody: displaySettings.playbackMelody,
       playChords: displaySettings.playbackChords,
       playMetronome: displaySettings.playbackMetronome,
@@ -894,6 +914,24 @@ export function PerformanceScreen({
                     <Ionicons name="add" size={14} color={sp.chromeText} />
                     <Text style={[styles.pillBtnText, { color: sp.chromeText }]}>½ cung</Text>
                   </Pressable>
+                  <Pressable
+                    testID="performance-pitch-pipe"
+                    accessibilityRole="button"
+                    accessibilityLabel="Bắt tông nhanh"
+                    onPress={() => {
+                      hapticLight();
+                      const k = transformed.soundingKey;
+                      const majorPc = ((k.fifths * 7) % 12 + 12) % 12;
+                      const tonicPc = k.mode === 'minor' ? (majorPc + 9) % 12 : majorPc;
+                      playPitchPipe(tonicPc, k.mode, displaySettings.playbackInstrument);
+                    }}
+                    style={[styles.pillBtn, { backgroundColor: sp.chromeButtonActiveBg }]}
+                  >
+                    <AppIcon name="volume" size={14} color={sp.chromeButtonActiveText} />
+                    <Text style={[styles.pillBtnText, { color: sp.chromeButtonActiveText }]}>
+                      Bắt tông
+                    </Text>
+                  </Pressable>
                 </View>
 
                 {semitones !== 0 && (
@@ -1342,6 +1380,18 @@ export function PerformanceScreen({
               bpm={playbackBpm}
               instrument={displaySettings.playbackInstrument}
               arpeggio={displaySettings.playbackArpeggio}
+              arpeggioPattern={displaySettings.playbackArpeggioPattern}
+              melodyVolume={displaySettings.playbackMelodyVolume}
+              chordVolume={displaySettings.playbackChordVolume}
+              onChangeArpeggioPattern={playbackArpeggioPattern =>
+                onChangeDisplaySettings({ ...displaySettings, playbackArpeggioPattern })
+              }
+              onChangeMelodyVolume={playbackMelodyVolume =>
+                onChangeDisplaySettings({ ...displaySettings, playbackMelodyVolume })
+              }
+              onChangeChordVolume={playbackChordVolume =>
+                onChangeDisplaySettings({ ...displaySettings, playbackChordVolume })
+              }
               runMode={displaySettings.playbackRunMode}
               playMelody={displaySettings.playbackMelody}
               playChords={displaySettings.playbackChords}

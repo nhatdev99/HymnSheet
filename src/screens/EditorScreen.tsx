@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Animated,
   AppState,
@@ -36,11 +36,12 @@ import {
   transposeScore,
   transposeScoreToKey,
 } from '../score';
-import { auditionPitch } from '../services/audioEngine';
+import { auditionPitch, keyTonicPc, playPitchPipe } from '../services/audioEngine';
 import {
   MEASURES_PER_ROW_OPTIONS,
   resolveMeasuresPerRow,
   STAFF_SCALE_OPTIONS,
+  volumeLevelToGain,
 } from '../services/displaySettings';
 import {
   ActiveChordState,
@@ -50,6 +51,7 @@ import {
 } from '../services/playbackController';
 import { useAppState } from '../state/AppStateContext';
 import { ChordPanel } from '../components/ChordPanel';
+import { CoachTipBanner } from '../components/CoachTipBanner';
 import { EditorModeTab, EditorToolbar } from '../components/EditorToolbar';
 import { LyricsPanel } from '../components/LyricsPanel';
 import { NoteInspector } from '../components/NoteInspector';
@@ -116,6 +118,8 @@ export function EditorScreen({
   const [entryIndex, setEntryIndex] = useState<number | null>(null);
   const [activeVerse, setActiveVerse] = useState(0);
   const [message, setMessage] = useState('');
+  const [undoStack, setUndoStack] = useState<Score[]>([]);
+  const [redoStack, setRedoStack] = useState<Score[]>([]);
 
   // Sheets
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -210,6 +214,17 @@ export function EditorScreen({
   }, [displaySettings.playbackArpeggio]);
 
   useEffect(() => {
+    playbackRef.current?.setArpeggioPattern(displaySettings.playbackArpeggioPattern);
+  }, [displaySettings.playbackArpeggioPattern]);
+
+  useEffect(() => {
+    playbackRef.current?.setVolumeBalance(
+      volumeLevelToGain(displaySettings.playbackMelodyVolume),
+      volumeLevelToGain(displaySettings.playbackChordVolume),
+    );
+  }, [displaySettings.playbackMelodyVolume, displaySettings.playbackChordVolume]);
+
+  useEffect(() => {
     playbackRef.current?.setPlayMelody(displaySettings.playbackMelody);
   }, [displaySettings.playbackMelody]);
 
@@ -258,6 +273,43 @@ export function EditorScreen({
     };
   }, []);
 
+  // Stable ref-backed callbacks for ScoreSheet so toolbar taps never re-render 100+ SVG measures
+  const sheetHandlersRef = useRef<{
+    selectMeasure: (idx: number) => void;
+    selectPosition: (mIdx: number, eIdx: number) => void;
+    selectChord: (mIdx: number, eIdx: number) => void;
+    putEntry: (mIdx: number, pitch: Pitch) => void;
+  }>({
+    selectMeasure: () => {},
+    selectPosition: () => {},
+    selectChord: () => {},
+    putEntry: () => {},
+  });
+
+  const stableSelectMeasure = useCallback((idx: number) => {
+    sheetHandlersRef.current.selectMeasure(idx);
+  }, []);
+  const stableSelectEntry = useCallback((mIdx: number, eIdx: number) => {
+    sheetHandlersRef.current.selectPosition(mIdx, eIdx);
+  }, []);
+  const stableSelectChord = useCallback((mIdx: number, eIdx: number) => {
+    sheetHandlersRef.current.selectChord(mIdx, eIdx);
+  }, []);
+  const stableAddNote = useCallback((mIdx: number, pitch: Pitch) => {
+    sheetHandlersRef.current.putEntry(mIdx, pitch);
+  }, []);
+  const stableMeasureRowLayout = useCallback((mIndices: number[], y: number) => {
+    for (const mIdx of mIndices) {
+      measureRowYRef.current[mIdx] = y;
+    }
+  }, []);
+  const stableMeasurePositionsLayout = useCallback(
+    (mIdx: number, positions: number[], barWidth: number) => {
+      measurePositionsRef.current[mIdx] = { positions, width: barWidth };
+    },
+    [],
+  );
+
   if (!score) {
     return (
       <View style={[styles.missingRoot, { backgroundColor: colors.groupedBg }]}>
@@ -270,6 +322,30 @@ export function EditorScreen({
   }
 
   const activeScore = score;
+
+  function commitScore(next: Score) {
+    setUndoStack(prev => [...prev.slice(-29), activeScore]);
+    setRedoStack([]);
+    updateScore(next);
+  }
+
+  function handleUndo() {
+    if (undoStack.length === 0) return;
+    hapticLight();
+    const prev = undoStack[undoStack.length - 1];
+    setUndoStack(u => u.slice(0, -1));
+    setRedoStack(r => [...r.slice(-29), activeScore]);
+    updateScore(prev);
+  }
+
+  function handleRedo() {
+    if (redoStack.length === 0) return;
+    hapticLight();
+    const next = redoStack[redoStack.length - 1];
+    setRedoStack(r => r.slice(0, -1));
+    setUndoStack(u => [...u.slice(-29), activeScore]);
+    updateScore(next);
+  }
   const hasChords = scoreHasAnyChords(activeScore);
   const safeMeasureIndex = Math.min(measureIndex, activeScore.measures.length - 1);
   const activeMeasure = activeScore.measures[safeMeasureIndex];
@@ -289,6 +365,9 @@ export function EditorScreen({
       bpm: playbackBpm,
       instrument: displaySettings.playbackInstrument,
       accompanimentStyle: displaySettings.playbackArpeggio ? 'arpeggio' : 'block',
+      arpeggioPattern: displaySettings.playbackArpeggioPattern,
+      melodyGain: volumeLevelToGain(displaySettings.playbackMelodyVolume),
+      chordGain: volumeLevelToGain(displaySettings.playbackChordVolume),
       playMelody: displaySettings.playbackMelody,
       playChords: displaySettings.playbackChords,
       playMetronome: displaySettings.playbackMetronome,
@@ -306,6 +385,9 @@ export function EditorScreen({
       bpm: playbackBpm,
       instrument: displaySettings.playbackInstrument,
       accompanimentStyle: displaySettings.playbackArpeggio ? 'arpeggio' : 'block',
+      arpeggioPattern: displaySettings.playbackArpeggioPattern,
+      melodyGain: volumeLevelToGain(displaySettings.playbackMelodyVolume),
+      chordGain: volumeLevelToGain(displaySettings.playbackChordVolume),
       playMelody: displaySettings.playbackMelody,
       playChords: displaySettings.playbackChords,
       playMetronome: displaySettings.playbackMetronome,
@@ -322,7 +404,7 @@ export function EditorScreen({
       overwriteExisting: false,
     });
     if (res.appliedCount > 0) {
-      updateScore(res.score);
+      commitScore(res.score);
       showToast(`Đã tự tạo ${res.appliedCount} hợp âm đệm.`);
     } else {
       showToast('Hãy nhập vài nốt giai điệu trước khi tự tạo hợp âm.');
@@ -344,7 +426,7 @@ export function EditorScreen({
       setMessage(`Ô nhịp ${targetMeasureIdx + 1} không đủ phách (nhịp ${activeScore.meter}).`);
       return false;
     }
-    updateScore({
+    commitScore({
       ...activeScore,
       measures: activeScore.measures.map((m, pos) =>
         pos === targetMeasureIdx ? { ...m, entries } : m,
@@ -486,12 +568,12 @@ export function EditorScreen({
       setMessage(`Ô nhịp ${overflow + 1} có quá nhiều phách cho nhịp ${meter}.`);
       return;
     }
-    updateScore({ ...activeScore, meter, updatedAt: Date.now() });
+    commitScore({ ...activeScore, meter, updatedAt: Date.now() });
     setMessage('');
   }
 
   function addMeasure() {
-    updateScore({
+    commitScore({
       ...activeScore,
       measures: [...activeScore.measures, { entries: [] }],
       updatedAt: Date.now(),
@@ -505,7 +587,7 @@ export function EditorScreen({
     const cloned = JSON.parse(JSON.stringify(activeMeasure));
     const nextMeasures = [...activeScore.measures];
     nextMeasures.splice(safeMeasureIndex + 1, 0, cloned);
-    updateScore({ ...activeScore, measures: nextMeasures, updatedAt: Date.now() });
+    commitScore({ ...activeScore, measures: nextMeasures, updatedAt: Date.now() });
     setMeasureIndex(safeMeasureIndex + 1);
     setEntryIndex(null);
     showToast(`Đã nhân bản ô nhịp ${safeMeasureIndex + 1}.`);
@@ -516,7 +598,7 @@ export function EditorScreen({
     const removedIdx = safeMeasureIndex;
     const removedMeasure = activeScore.measures[removedIdx];
     const nextMeasures = activeScore.measures.filter((_, idx) => idx !== removedIdx);
-    updateScore({ ...activeScore, measures: nextMeasures, updatedAt: Date.now() });
+    commitScore({ ...activeScore, measures: nextMeasures, updatedAt: Date.now() });
     setMeasureIndex(Math.max(0, removedIdx - 1));
     setEntryIndex(null);
     showToast(`Đã xóa ô nhịp ${removedIdx + 1}.`, 'Hoàn tác', () => {
@@ -588,13 +670,13 @@ export function EditorScreen({
 
   function handleTransposeStep(semitones: number) {
     const res = transposeScore(activeScore, semitones);
-    updateScore(res.score);
+    commitScore(res.score);
     setTransposeWarning(res.outOfRangeLow + res.outOfRangeHigh);
   }
 
   function handleTransposeToKey(targetKey: Score['key']) {
     const res = transposeScoreToKey(activeScore, targetKey);
-    updateScore(res.score);
+    commitScore(res.score);
     setTransposeWarning(res.outOfRangeLow + res.outOfRangeHigh);
   }
 
@@ -658,9 +740,21 @@ export function EditorScreen({
     }
   }
 
-  const inspectorBody = (
-    <>
-      {activeTab === 'notes' && (
+  sheetHandlersRef.current = {
+    selectMeasure,
+    selectPosition,
+    selectChord: (mIdx, eIdx) => {
+      selectPosition(mIdx, eIdx);
+      setActiveTab('chords');
+      if (!wide) setInspectorSheetOpen(true);
+    },
+    putEntry: putEntryAtMeasure,
+  };
+
+  const inspectorBody =
+    wide || inspectorSheetOpen ? (
+      <>
+        {activeTab === 'notes' && (
         <NoteInspector
           selected={selected}
           duration={duration}
@@ -701,7 +795,7 @@ export function EditorScreen({
           activeVerse={activeVerse}
           onChangeActiveVerse={setActiveVerse}
           onSelectPosition={selectPosition}
-          onChangeScore={updateScore}
+          onChangeScore={commitScore}
         />
       )}
 
@@ -718,20 +812,20 @@ export function EditorScreen({
           onChangeChordDensity={chordDensity =>
             setDisplaySettings({ ...displaySettings, chordDensity })
           }
-          onChangeScore={updateScore}
+          onChangeScore={commitScore}
         />
       )}
 
-      {activeTab === 'symbols' && (
-        <SymbolPanel
-          score={activeScore}
-          measureIndex={safeMeasureIndex}
-          entryIndex={entryIndex}
-          onChangeScore={updateScore}
-        />
-      )}
-    </>
-  );
+        {activeTab === 'symbols' && (
+          <SymbolPanel
+            score={activeScore}
+            measureIndex={safeMeasureIndex}
+            entryIndex={entryIndex}
+            onChangeScore={commitScore}
+          />
+        )}
+      </>
+    ) : null;
 
   const inspectorTitle =
     activeTab === 'notes'
@@ -864,67 +958,119 @@ export function EditorScreen({
             </View>
           ) : null}
 
-          <ScrollView
-            ref={editorScrollRef}
-            contentContainerStyle={styles.sheetScroll}
-            showsVerticalScrollIndicator={false}
-          >
-            <View
-              onLayout={e => {
-                sheetOffsetYRef.current = e.nativeEvent.layout.y;
-              }}
+          <CoachTipBanner
+            tipId="editor-basics"
+            text="Chạm trực tiếp vào khuông để đặt nốt · Chạm tên bài phía trên để đổi giọng & bắt tông."
+          />
+
+          {displaySettings.playbackRunMode === 'ribbon' && isPlaying ? (
+            <ScrollView
+              ref={editorScrollRef}
+              contentContainerStyle={styles.sheetScroll}
+              showsVerticalScrollIndicator={false}
             >
-              {displaySettings.playbackRunMode === 'ribbon' && isPlaying ? (
-                <RunningNotesView
-                  ref={ribbonRef}
-                  score={activeScore}
-                  isPlaying={isPlaying}
-                  playMelody={displaySettings.playbackMelody}
-                  playChords={displaySettings.playbackChords}
-                  activeMeasure={safeMeasureIndex}
-                  playingPosition={playingPosition}
-                  activeChord={activeChord}
-                  countIn={countInState}
-                  loopRange={loopRange}
-                  displaySettings={displaySettings}
-                  sheetPalette={editorSheetPalette}
-                  onSelectMeasure={selectMeasure}
-                  onQuickGenerateChords={handleQuickGenerateChords}
-                />
-              ) : (
-                <ScoreSheet
-                  score={activeScore}
-                  viewMode={viewMode}
-                  activeMeasure={safeMeasureIndex}
-                  selectedEntry={entryIndex}
-                  playingPosition={isPlaying ? playingPosition : null}
-                  playingChord={activeChord}
-                  playheadX={playheadX}
-                  loopRange={loopRange}
-                  activeVerse={activeVerse}
-                  displaySettings={displaySettings}
-                  sheetPalette={editorSheetPalette}
-                  fitToWidth={displaySettings.fitToWidth}
-                  onSelectMeasure={selectMeasure}
-                  onSelectEntry={selectPosition}
-                  onSelectChord={(mIdx, eIdx) => {
-                    selectPosition(mIdx, eIdx);
-                    setActiveTab('chords');
-                    if (!wide) setInspectorSheetOpen(true);
-                  }}
-                  onAddNote={putEntryAtMeasure}
-                  onMeasureRowLayout={(mIndices, y) => {
-                    for (const mIdx of mIndices) {
-                      measureRowYRef.current[mIdx] = y;
-                    }
-                  }}
-                  onMeasurePositionsLayout={(mIdx, positions, barWidth) => {
-                    measurePositionsRef.current[mIdx] = { positions, width: barWidth };
-                  }}
-                />
-              )}
+              <RunningNotesView
+                ref={ribbonRef}
+                score={activeScore}
+                isPlaying={isPlaying}
+                playMelody={displaySettings.playbackMelody}
+                playChords={displaySettings.playbackChords}
+                activeMeasure={safeMeasureIndex}
+                playingPosition={playingPosition}
+                activeChord={activeChord}
+                countIn={countInState}
+                loopRange={loopRange}
+                displaySettings={displaySettings}
+                sheetPalette={editorSheetPalette}
+                onSelectMeasure={selectMeasure}
+                onQuickGenerateChords={handleQuickGenerateChords}
+              />
+            </ScrollView>
+          ) : viewMode === 'system' ? (
+            <ScoreSheet
+              score={activeScore}
+              viewMode={viewMode}
+              activeMeasure={safeMeasureIndex}
+              selectedEntry={entryIndex}
+              playingPosition={isPlaying ? playingPosition : null}
+              playingChord={isPlaying ? activeChord : null}
+              playheadX={playheadX}
+              loopRange={loopRange}
+              activeVerse={activeVerse}
+              displaySettings={displaySettings}
+              sheetPalette={editorSheetPalette}
+              fitToWidth={displaySettings.fitToWidth}
+              virtualized
+              contentContainerStyle={styles.sheetScroll}
+              onSelectMeasure={stableSelectMeasure}
+              onSelectEntry={stableSelectEntry}
+              onSelectChord={stableSelectChord}
+              onAddNote={stableAddNote}
+              onMeasureRowLayout={stableMeasureRowLayout}
+              onMeasurePositionsLayout={stableMeasurePositionsLayout}
+            />
+          ) : (
+            <ScrollView
+              ref={editorScrollRef}
+              contentContainerStyle={styles.sheetScroll}
+              showsVerticalScrollIndicator={false}
+            >
+              <ScoreSheet
+                score={activeScore}
+                viewMode={viewMode}
+                activeMeasure={safeMeasureIndex}
+                selectedEntry={entryIndex}
+                playingPosition={isPlaying ? playingPosition : null}
+                playingChord={isPlaying ? activeChord : null}
+                playheadX={playheadX}
+                loopRange={loopRange}
+                activeVerse={activeVerse}
+                displaySettings={displaySettings}
+                sheetPalette={editorSheetPalette}
+                fitToWidth={displaySettings.fitToWidth}
+                onSelectMeasure={stableSelectMeasure}
+                onSelectEntry={stableSelectEntry}
+                onSelectChord={stableSelectChord}
+                onAddNote={stableAddNote}
+                onMeasureRowLayout={stableMeasureRowLayout}
+                onMeasurePositionsLayout={stableMeasurePositionsLayout}
+              />
+            </ScrollView>
+          )}
+
+          {/* Compact floating Undo/Redo pill (bottom-left, only shown when history exists) */}
+          {(undoStack.length > 0 || redoStack.length > 0) ? (
+            <View
+              style={[
+                styles.undoPill,
+                { backgroundColor: colors.surface, borderColor: colors.border },
+              ]}
+            >
+              <Pressable
+                testID="editor-undo-button"
+                disabled={undoStack.length === 0}
+                onPress={handleUndo}
+                hitSlop={6}
+                style={[styles.undoBtn, undoStack.length === 0 && { opacity: 0.3 }]}
+                accessibilityRole="button"
+                accessibilityLabel="Hoàn tác"
+              >
+                <AppIcon name="undo" size={16} color={colors.tint} />
+              </Pressable>
+              <View style={[styles.undoSep, { backgroundColor: colors.separator }]} />
+              <Pressable
+                testID="editor-redo-button"
+                disabled={redoStack.length === 0}
+                onPress={handleRedo}
+                hitSlop={6}
+                style={[styles.undoBtn, redoStack.length === 0 && { opacity: 0.3 }]}
+                accessibilityRole="button"
+                accessibilityLabel="Làm lại"
+              >
+                <AppIcon name="redo" size={16} color={colors.tint} />
+              </Pressable>
             </View>
-          </ScrollView>
+          ) : null}
 
           {/* Compact floating measure pill ("Ô 5/32") */}
           <Pressable
@@ -1092,6 +1238,17 @@ export function EditorScreen({
             />
           </View>
         </GroupedSection>
+
+        <AppleButton
+          testID="editor-pitch-pipe"
+          label={`Bắt tông nhanh (${keyLabel(activeScore.key)})`}
+          icon="volume"
+          variant="tinted"
+          onPress={() => {
+            const pc = keyTonicPc(activeScore.key.fifths, activeScore.key.mode);
+            playPitchPipe(pc, activeScore.key.mode, displaySettings.playbackInstrument);
+          }}
+        />
 
         <GroupedSection title="Đổi giọng (dịch toàn bộ bài & hợp âm)">
           <View style={styles.transposeStepRow}>
@@ -1344,6 +1501,18 @@ export function EditorScreen({
         bpm={playbackBpm}
         instrument={displaySettings.playbackInstrument}
         arpeggio={displaySettings.playbackArpeggio}
+        arpeggioPattern={displaySettings.playbackArpeggioPattern}
+        melodyVolume={displaySettings.playbackMelodyVolume}
+        chordVolume={displaySettings.playbackChordVolume}
+        onChangeArpeggioPattern={playbackArpeggioPattern =>
+          setDisplaySettings({ ...displaySettings, playbackArpeggioPattern })
+        }
+        onChangeMelodyVolume={playbackMelodyVolume =>
+          setDisplaySettings({ ...displaySettings, playbackMelodyVolume })
+        }
+        onChangeChordVolume={playbackChordVolume =>
+          setDisplaySettings({ ...displaySettings, playbackChordVolume })
+        }
         runMode={displaySettings.playbackRunMode}
         playMelody={displaySettings.playbackMelody}
         playChords={displaySettings.playbackChords}
@@ -1508,6 +1677,32 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.12,
     shadowRadius: 6,
     elevation: 3,
+  },
+  undoPill: {
+    position: 'absolute',
+    left: spacing.md,
+    bottom: spacing.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 38,
+    borderRadius: radii.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 6,
+    elevation: 3,
+    overflow: 'hidden',
+  },
+  undoBtn: {
+    width: 40,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  undoSep: {
+    width: StyleSheet.hairlineWidth,
+    height: 18,
   },
   measurePillText: {
     ...typeScale.footnote,

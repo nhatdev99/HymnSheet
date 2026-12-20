@@ -7,7 +7,7 @@ import {
   PlaybackTimeline,
   samplePlaybackFrame,
 } from '../music/playback';
-import type { AccompanimentStyle } from '../music/playback';
+import type { AccompanimentStyle, ArpeggioPattern } from '../music/playback';
 import type { PlaybackInstrument, PlaybackLoopRange, Score } from '../music/types';
 import {
   playAccompanimentChord,
@@ -46,6 +46,9 @@ export type StartPlaybackConfig = {
   bpm: number;
   instrument: PlaybackInstrument;
   accompanimentStyle?: AccompanimentStyle;
+  arpeggioPattern?: ArpeggioPattern;
+  melodyGain?: number;
+  chordGain?: number;
   playMelody?: boolean;
   playChords: boolean;
   playMetronome: boolean;
@@ -80,6 +83,9 @@ export class PlaybackController {
   private bpm = 84;
   private instrument: PlaybackInstrument = 'piano';
   private accompanimentStyle: AccompanimentStyle = 'block';
+  private arpeggioPattern: ArpeggioPattern = 'up-down';
+  private melodyGain = 1.0;
+  private chordGain = 1.0;
   private playMelody = true;
   private playChords = true;
   private playMetronome = false;
@@ -87,6 +93,7 @@ export class PlaybackController {
 
   private currentBeat = 0;
   private eventIndex = 0;
+  private audioEventIndex = 0;
   private lastTickMs = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
   private rafId: number | null = null;
@@ -122,6 +129,9 @@ export class PlaybackController {
     this.bpm = clampPlaybackBpm(config.bpm);
     this.instrument = config.instrument;
     this.accompanimentStyle = config.accompanimentStyle ?? 'block';
+    this.arpeggioPattern = config.arpeggioPattern ?? 'up-down';
+    this.melodyGain = config.melodyGain ?? 1.0;
+    this.chordGain = config.chordGain ?? 1.0;
     this.playMelody = config.playMelody ?? true;
     this.playChords = config.playChords;
     this.playMetronome = config.playMetronome;
@@ -132,6 +142,7 @@ export class PlaybackController {
     const tl = buildPlaybackTimeline(this.score, {
       instrument: this.instrument,
       accompanimentStyle: this.accompanimentStyle,
+      arpeggioPattern: this.arpeggioPattern,
       loopRange: this.loopRange,
       expandRepeats: true,
     });
@@ -170,6 +181,7 @@ export class PlaybackController {
       this.pendingStartBeat = initialBeat;
       this.currentBeat = initialBeat;
       this.eventIndex = this.findEventIndexAtBeat(tl, initialBeat);
+      this.audioEventIndex = this.eventIndex;
 
       // Position playhead cleanly at the starting note during count-in so singer sees beat 1 clearly
       const previewFrame = samplePlaybackFrame(tl, initialBeat);
@@ -183,6 +195,7 @@ export class PlaybackController {
       this.callbacks.onCountInChange?.(null);
       this.currentBeat = initialBeat;
       this.eventIndex = this.findEventIndexAtBeat(tl, initialBeat);
+      this.audioEventIndex = this.eventIndex;
       this.fireDueEvents(this.currentBeat);
       this.emitFrame(this.currentBeat);
     }
@@ -231,6 +244,19 @@ export class PlaybackController {
     this.playMetronome = enabled;
   }
 
+  public setArpeggioPattern(next: ArpeggioPattern): void {
+    if (this.arpeggioPattern === next) return;
+    this.arpeggioPattern = next;
+    if (this.playing && this.score && this.accompanimentStyle === 'arpeggio') {
+      this.rebuildTimelinePreservingPosition();
+    }
+  }
+
+  public setVolumeBalance(melodyGain: number, chordGain: number): void {
+    this.melodyGain = Math.max(0.2, Math.min(1.4, melodyGain));
+    this.chordGain = Math.max(0.2, Math.min(1.4, chordGain));
+  }
+
   public setAccompanimentStyle(next: AccompanimentStyle): void {
     if (this.accompanimentStyle === next) return;
     this.accompanimentStyle = next;
@@ -258,6 +284,7 @@ export class PlaybackController {
     const tl = buildPlaybackTimeline(this.score, {
       instrument: this.instrument,
       accompanimentStyle: this.accompanimentStyle,
+      arpeggioPattern: this.arpeggioPattern,
       loopRange: this.loopRange,
       expandRepeats: true,
     });
@@ -270,9 +297,11 @@ export class PlaybackController {
     const mapped = curMeasure !== undefined ? tl.measureStartBeats[curMeasure] : undefined;
     if (mapped !== undefined && this.currentBeat < tl.totalBeats) {
       this.eventIndex = this.findEventIndexAtBeat(tl, this.currentBeat);
+      this.audioEventIndex = this.eventIndex;
     } else {
       this.currentBeat = 0;
       this.eventIndex = 0;
+      this.audioEventIndex = 0;
       this.lastTickMs = nowMs();
       this.fireDueEvents(0);
       this.emitFrame(0);
@@ -297,6 +326,7 @@ export class PlaybackController {
     this.callbacks.onCountInChange?.(null);
     this.currentBeat = targetBeat;
     this.eventIndex = this.findEventIndexAtBeat(this.timeline, targetBeat);
+    this.audioEventIndex = this.eventIndex;
     this.lastTickMs = nowMs();
     this.lastCursor = null;
     this.lastChordKey = '';
@@ -310,6 +340,7 @@ export class PlaybackController {
     const tl = buildPlaybackTimeline(this.score, {
       instrument: this.instrument,
       accompanimentStyle: this.accompanimentStyle,
+      arpeggioPattern: this.arpeggioPattern,
       loopRange: this.loopRange,
       expandRepeats: true,
     });
@@ -417,6 +448,8 @@ export class PlaybackController {
       if (this.loopRange) {
         this.currentBeat = 0;
         this.eventIndex = 0;
+        this.audioEventIndex = 0;
+      this.audioEventIndex = 0;
         this.lastCursor = null;
         this.lastChordKey = '';
         this.fireDueEvents(0);
@@ -448,7 +481,43 @@ export class PlaybackController {
 
     const msPerBeat = 60000 / this.bpm;
     const eps = 0.012;
+    // Schedule audio 120ms ahead onto the native iOS / WebAudio clock so JS UI work never causes audio jitter
+    const lookaheadBeats = 120 / msPerBeat;
 
+    while (
+      this.audioEventIndex < tl.events.length &&
+      tl.events[this.audioEventIndex].startBeat <= beat + lookaheadBeats
+    ) {
+      const ev = tl.events[this.audioEventIndex];
+      this.audioEventIndex++;
+      if (ev.kind === 'cursor') continue;
+      const delayMs = Math.max(0, (ev.startBeat - beat) * msPerBeat);
+
+      if (ev.kind === 'melody') {
+        if (this.playMelody) {
+          const vel = Math.max(0.25, Math.min(1.0, ev.velocity * this.melodyGain));
+          playMelodyNote(ev.midi, vel, this.instrument, ev.durationBeats * msPerBeat, delayMs);
+        }
+      } else if (ev.kind === 'chord') {
+        if (this.playChords) {
+          const vel = Math.max(0.25, Math.min(1.0, ev.velocity * this.chordGain));
+          playAccompanimentChord(
+            ev.midis,
+            vel,
+            this.instrument,
+            ev.durationBeats * msPerBeat,
+            ev.strumMs,
+            delayMs,
+          );
+        }
+      } else if (ev.kind === 'click') {
+        if (this.playMetronome) {
+          playMetronomeClick(ev.accented, delayMs);
+        }
+      }
+    }
+
+    // Fire visual cursor updates strictly on the actual current beat
     while (this.eventIndex < tl.events.length && tl.events[this.eventIndex].startBeat <= beat + eps) {
       const ev = tl.events[this.eventIndex];
       this.eventIndex++;
@@ -461,24 +530,6 @@ export class PlaybackController {
         ) {
           this.lastCursor = { measureIndex: ev.measureIndex, entryIndex: ev.entryIndex };
           this.callbacks.onCursorChange?.(this.lastCursor);
-        }
-      } else if (ev.kind === 'melody') {
-        if (this.playMelody) {
-          playMelodyNote(ev.midi, ev.velocity, this.instrument, ev.durationBeats * msPerBeat);
-        }
-      } else if (ev.kind === 'chord') {
-        if (this.playChords) {
-          playAccompanimentChord(
-            ev.midis,
-            ev.velocity,
-            this.instrument,
-            ev.durationBeats * msPerBeat,
-            ev.strumMs,
-          );
-        }
-      } else if (ev.kind === 'click') {
-        if (this.playMetronome) {
-          playMetronomeClick(ev.accented);
         }
       }
     }

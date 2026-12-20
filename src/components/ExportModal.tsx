@@ -2,10 +2,12 @@ import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
+  Share,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { exportScoreToChordSheetText } from '../music/chordSheetExport';
 import type { Score } from '../score';
 import { keyLabel } from '../score';
 import type { DisplaySettings } from '../services/displaySettings';
@@ -178,6 +180,29 @@ export function ExportModal({ visible, score, displaySettings, onClose }: Props)
               'xml',
               () => shareScoreTextFile(activeScore, 'xml'),
               'Đã xuất tệp nhạc (.xml).',
+            )
+          }
+        />
+        <ListRow
+          title="Lời & hợp âm dạng văn bản"
+          subtitle="Chia sẻ nhanh qua Zalo, Tin nhắn cho người hát"
+          icon="lyrics"
+          chevron
+          trailing={busyAction === 'text' ? <ActivityIndicator color={colors.tint} /> : null}
+          onPress={() =>
+            runAction(
+              'text',
+              async () => {
+                const txt = exportScoreToChordSheetText(activeScore);
+                if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+                  await navigator.clipboard.writeText(txt);
+                } else {
+                  await Share.share({ message: txt, title: activeScore.title.trim() || 'HymnSheet' });
+                }
+              },
+              Platform.OS === 'web'
+                ? 'Đã sao chép lời & hợp âm vào bộ nhớ tạm.'
+                : 'Đã mở bảng chia sẻ lời & hợp âm.',
             )
           }
         />

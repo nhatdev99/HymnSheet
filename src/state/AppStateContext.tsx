@@ -6,8 +6,10 @@ import {
   readScores,
   Score,
 } from '../score';
+import { createSampleHymnScore } from '../music/sampleScore';
 
 const STORAGE_KEY = 'hymnsheet:scores:v1';
+const SEEDED_KEY = 'hymnsheet:seeded:v1';
 import {
   DEFAULT_DISPLAY_SETTINGS,
   DisplaySettings,
@@ -51,8 +53,13 @@ type AppStateContextValue = {
   importNewScore: (imported: Score) => Score;
   appendScannedMeasures: (targetScoreId: string | null, imported: Score) => Score;
   updateScore: (next: Score) => void;
+  togglePinScore: (id: string) => void;
   cloneScore: (target: Score) => Score;
   deleteScore: (id: string) => void;
+  restoreLibraryBackup: (incomingScores: Score[], incomingSetlists: Setlist[]) => {
+    addedScores: number;
+    addedSetlists: number;
+  };
   setDisplaySettings: (next: DisplaySettings) => void;
   setSetlists: (next: Setlist[]) => void;
   openExport: (score: Score | null) => void;
@@ -95,10 +102,18 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let active = true;
     setLoadError(false);
-    AsyncStorage.getItem(STORAGE_KEY)
-      .then(readScores)
-      .then(result => {
-        if (active) {
+    Promise.all([AsyncStorage.getItem(STORAGE_KEY), AsyncStorage.getItem(SEEDED_KEY)])
+      .then(([rawScores, seeded]) => {
+        if (!active) return;
+        const result = readScores(rawScores);
+        if (result.length === 0 && !seeded) {
+          const sample = createSampleHymnScore();
+          const initial = [sample];
+          AsyncStorage.setItem(SEEDED_KEY, '1').catch(() => {});
+          AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(initial)).catch(() => {});
+          loadedScores.current = initial;
+          setScores(initial);
+        } else {
           loadedScores.current = result;
           setScores(result);
         }
@@ -115,19 +130,22 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     if (!scores || scores === loadedScores.current) return;
     let active = true;
     setSaveStatus('Đang lưu…');
-    const data = JSON.stringify(scores);
-    writeQueue.current = writeQueue.current
-      .then(() => AsyncStorage.setItem(STORAGE_KEY, data))
-      .then(
-        () => {
-          if (active) setSaveStatus('Đã lưu');
-        },
-        () => {
-          if (active) setSaveStatus('Lưu thất bại');
-        },
-      );
+    const timer = setTimeout(() => {
+      const data = JSON.stringify(scores);
+      writeQueue.current = writeQueue.current
+        .then(() => AsyncStorage.setItem(STORAGE_KEY, data))
+        .then(
+          () => {
+            if (active) setSaveStatus('Đã lưu');
+          },
+          () => {
+            if (active) setSaveStatus('Lưu thất bại');
+          },
+        );
+    }, 400);
     return () => {
       active = false;
+      clearTimeout(timer);
     };
   }, [scores, writeAttempt]);
 
@@ -176,6 +194,38 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const updateScore = useCallback((next: Score) => {
     setScores(previous => previous?.map(item => (item.id === next.id ? next : item)) ?? null);
   }, []);
+
+  const togglePinScore = useCallback((id: string) => {
+    setScores(previous =>
+      previous?.map(item =>
+        item.id === id ? { ...item, pinned: !item.pinned } : item,
+      ) ?? null,
+    );
+  }, []);
+
+  const restoreLibraryBackup = useCallback(
+    (incomingScores: Score[], incomingSetlists: Setlist[]) => {
+      let addedScores = 0;
+      let addedSetlists = 0;
+      setScores(previous => {
+        const existing = previous ?? [];
+        const existingIds = new Set(existing.map(s => s.id));
+        const toAdd = incomingScores.filter(s => !existingIds.has(s.id));
+        addedScores = toAdd.length;
+        return [...toAdd, ...existing];
+      });
+      setSetlistsState(previous => {
+        const existingIds = new Set(previous.map(s => s.id));
+        const toAdd = incomingSetlists.filter(s => !existingIds.has(s.id));
+        addedSetlists = toAdd.length;
+        const merged = [...toAdd, ...previous];
+        saveSetlists(merged).catch(() => {});
+        return merged;
+      });
+      return { addedScores, addedSetlists };
+    },
+    [],
+  );
 
   const appendScannedMeasures = useCallback(
     (targetScoreId: string | null, imported: Score) => {
@@ -302,8 +352,10 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       importNewScore,
       appendScannedMeasures,
       updateScore,
+      togglePinScore,
       cloneScore,
       deleteScore,
+      restoreLibraryBackup,
       setDisplaySettings,
       setSetlists,
       openExport: setExportTarget,
@@ -330,8 +382,10 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       importNewScore,
       appendScannedMeasures,
       updateScore,
+      togglePinScore,
       cloneScore,
       deleteScore,
+      restoreLibraryBackup,
       setDisplaySettings,
       setSetlists,
       openPerformanceForScore,

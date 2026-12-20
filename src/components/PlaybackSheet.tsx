@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { PlaybackInstrument, PlaybackLoopRange, PlaybackRunMode } from '../score';
+import type { ArpeggioPatternSetting, VolumeLevel } from '../services/displaySettings';
 import { MAX_PLAYBACK_BPM, MIN_PLAYBACK_BPM } from '../services/playbackController';
 import {
   AppIcon,
@@ -27,6 +28,19 @@ const INSTRUMENTS: readonly { value: PlaybackInstrument; label: string }[] = [
   { value: 'guitar', label: 'Guitar' },
 ];
 
+const ARPEGGIO_PATTERNS: readonly { value: ArpeggioPatternSetting; label: string }[] = [
+  { value: 'up-down', label: 'Lên-xuống' },
+  { value: 'ballad', label: 'Ballad' },
+  { value: 'alberti', label: 'Cổ điển' },
+  { value: 'guitar-strum', label: 'Quạt đàn' },
+];
+
+const VOLUME_LEVELS: readonly { value: VolumeLevel; label: string }[] = [
+  { value: 'soft', label: 'Nhỏ' },
+  { value: 'normal', label: 'Vừa' },
+  { value: 'loud', label: 'Lớn' },
+];
+
 const RUN_MODES: readonly { value: PlaybackRunMode; label: string }[] = [
   { value: 'page', label: 'Trang nhạc' },
   { value: 'ribbon', label: 'Chạy nốt' },
@@ -39,6 +53,9 @@ export type PlaybackControlsProps = {
   bpm: number;
   instrument: PlaybackInstrument;
   arpeggio: boolean;
+  arpeggioPattern?: ArpeggioPatternSetting;
+  melodyVolume?: VolumeLevel;
+  chordVolume?: VolumeLevel;
   runMode: PlaybackRunMode;
   playMelody: boolean;
   playChords: boolean;
@@ -55,6 +72,9 @@ export type PlaybackControlsProps = {
   onChangeBpm: (next: number) => void;
   onChangeInstrument: (next: PlaybackInstrument) => void;
   onToggleArpeggio: () => void;
+  onChangeArpeggioPattern?: (next: ArpeggioPatternSetting) => void;
+  onChangeMelodyVolume?: (next: VolumeLevel) => void;
+  onChangeChordVolume?: (next: VolumeLevel) => void;
   onChangeRunMode: (next: PlaybackRunMode) => void;
   onToggleMelody: () => void;
   onToggleChords: () => void;
@@ -179,6 +199,24 @@ export function PlaybackSheet({
 }) {
   const { colors } = useAppTheme();
   const maxIdx = Math.max(0, props.totalMeasures - 1);
+  const tapTimesRef = useRef<number[]>([]);
+
+  function handleTapTempo() {
+    const now = Date.now();
+    const recent = tapTimesRef.current.filter(t => now - t < 2500);
+    recent.push(now);
+    if (recent.length > 6) recent.shift();
+    tapTimesRef.current = recent;
+    if (recent.length >= 2) {
+      let sum = 0;
+      for (let i = 1; i < recent.length; i++) sum += recent[i] - recent[i - 1];
+      const avgMs = sum / (recent.length - 1);
+      if (avgMs > 180) {
+        const bpm = Math.max(MIN_PLAYBACK_BPM, Math.min(MAX_PLAYBACK_BPM, Math.round(60000 / avgMs)));
+        props.onChangeBpm(bpm);
+      }
+    }
+  }
 
   return (
     <Sheet
@@ -231,11 +269,7 @@ export function PlaybackSheet({
         />
         <ListRow
           title="Đệm hợp âm"
-          subtitle={
-            props.hasChords
-              ? undefined
-              : 'Bài hát chưa có hợp âm'
-          }
+          subtitle={props.hasChords ? undefined : 'Bài hát chưa có hợp âm'}
           trailing={
             <AppleToggle value={props.playChords} onValueChange={props.onToggleChords} />
           }
@@ -251,6 +285,59 @@ export function PlaybackSheet({
             />
           }
         />
+
+        {props.arpeggio && props.onChangeArpeggioPattern ? (
+          <View
+            style={[
+              styles.segmentPad,
+              { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.separator },
+            ]}
+          >
+            <Text style={[styles.subLabel, { color: colors.secondaryLabel }]}>Kiểu rải âm</Text>
+            <SegmentedControl
+              options={ARPEGGIO_PATTERNS}
+              value={props.arpeggioPattern ?? 'up-down'}
+              onChange={props.onChangeArpeggioPattern}
+              testIDPrefix="playback-arp-pattern"
+            />
+          </View>
+        ) : null}
+
+        {props.onChangeMelodyVolume ? (
+          <View
+            style={[
+              styles.segmentPad,
+              { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.separator },
+            ]}
+          >
+            <Text style={[styles.subLabel, { color: colors.secondaryLabel }]}>
+              Âm lượng giai điệu
+            </Text>
+            <SegmentedControl
+              options={VOLUME_LEVELS}
+              value={props.melodyVolume ?? 'normal'}
+              onChange={props.onChangeMelodyVolume}
+            />
+          </View>
+        ) : null}
+
+        {props.onChangeChordVolume ? (
+          <View
+            style={[
+              styles.segmentPad,
+              { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.separator },
+            ]}
+          >
+            <Text style={[styles.subLabel, { color: colors.secondaryLabel }]}>
+              Âm lượng đệm đàn
+            </Text>
+            <SegmentedControl
+              options={VOLUME_LEVELS}
+              value={props.chordVolume ?? 'normal'}
+              onChange={props.onChangeChordVolume}
+            />
+          </View>
+        ) : null}
 
         {!props.hasChords && props.onQuickGenerateChords ? (
           <View style={styles.inlineActionPad}>
@@ -281,7 +368,7 @@ export function PlaybackSheet({
         </View>
       </GroupedSection>
 
-      {/* Tempo & Metronome */}
+      {/* Tempo & Tap Tempo */}
       <GroupedSection title="Nhịp độ">
         <StepperRow
           title="Tốc độ"
@@ -326,6 +413,20 @@ export function PlaybackSheet({
               </Pressable>
             );
           })}
+        </View>
+        <View
+          style={[
+            styles.inlineActionPad,
+            { paddingTop: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.separator },
+          ]}
+        >
+          <AppleButton
+            testID="playback-tap-tempo"
+            label="Chạm theo nhịp để đo tốc độ"
+            icon="handTap"
+            variant="tinted"
+            onPress={handleTapTempo}
+          />
         </View>
         <ListRow
           title="Đếm nhịp trước khi phát"
