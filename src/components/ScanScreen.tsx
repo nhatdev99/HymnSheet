@@ -41,6 +41,7 @@ import {
   SUPPORTS_PDF_RENDER,
 } from '../services/pdfToImages';
 import { fonts, palette as p } from '../theme';
+import { AppIcon, hapticLight, TOUCH_MIN, typeScale, useAppTheme } from '../ui';
 import { Button } from './Button';
 import { ScoreSheet } from './ScoreSheet';
 
@@ -465,25 +466,58 @@ export function ScanScreen({
           ? 'Chọn trang .pdf để nhận diện'
           : 'Quét & Nhập bản nhạc';
 
+  const { colors } = useAppTheme();
+
   return (
     <KeyboardAvoidingView
-      style={styles.screen}
+      style={[styles.screen, { backgroundColor: colors.groupedBg }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      {/* Dedicated Top Header */}
-      <View style={styles.topBar}>
+      {/* Apple HIG Top Navigation Bar */}
+      <View
+        style={[
+          styles.topBar,
+          {
+            backgroundColor: colors.chromeBg,
+            borderBottomColor: colors.separator,
+          },
+        ]}
+      >
         <View style={styles.topBarInner}>
-          <Button
-            label={stage === 'pick' ? '‹ Quay lại' : '‹ Trở về'}
-            tone="ghost"
-            compact
-            onPress={handleBackButton}
-          />
-          <Text numberOfLines={1} style={styles.topBarTitle}>
+          <Pressable
+            onPress={() => {
+              hapticLight();
+              handleBackButton();
+            }}
+            hitSlop={8}
+            style={styles.navActionBtn}
+            accessibilityRole="button"
+            accessibilityLabel={stage === 'pick' ? 'Hủy' : 'Quay lại'}
+          >
+            {stage !== 'pick' ? (
+              <AppIcon name="back" size={18} color={colors.tint} weight="semibold" />
+            ) : null}
+            <Text style={[styles.navActionText, { color: colors.tint }]}>
+              {stage === 'pick' ? 'Hủy' : 'Quay lại'}
+            </Text>
+          </Pressable>
+          <Text numberOfLines={1} style={[styles.topBarTitle, { color: colors.label }]}>
             {screenTitle}
           </Text>
           {stage !== 'pick' ? (
-            <Button label="Đóng" tone="ghost" compact onPress={handleExit} />
+            <Pressable
+              onPress={() => {
+                hapticLight();
+                handleExit();
+              }}
+              hitSlop={8}
+              style={[styles.navActionBtn, styles.navActionRight]}
+              accessibilityRole="button"
+            >
+              <Text style={[styles.navActionText, { color: colors.tint, fontWeight: '600' }]}>
+                Xong
+              </Text>
+            </Pressable>
           ) : (
             <View style={styles.topBarSpacer} />
           )}
@@ -493,9 +527,9 @@ export function ScanScreen({
       {/* Main Scrollable Content */}
       {stage === 'scanning' ? (
         <View style={styles.loadingScreen}>
-          <ActivityIndicator size="large" color={p.accent} />
-          <Text style={styles.loadingText}>{progressText}</Text>
-          <Button label="Hủy" danger compact onPress={handleBackButton} />
+          <ActivityIndicator size="large" color={colors.tint} />
+          <Text style={[styles.loadingText, { color: colors.label }]}>{progressText}</Text>
+          <Button label="Hủy" danger onPress={handleBackButton} />
         </View>
       ) : (
         <ScrollView
@@ -917,7 +951,20 @@ const styles = StyleSheet.create({
     fontSize: 20,
   },
   topBarSpacer: {
-    width: 60,
+    width: 68,
+  },
+  navActionBtn: {
+    minWidth: 68,
+    minHeight: TOUCH_MIN,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
+  navActionRight: {
+    justifyContent: 'flex-end',
+  },
+  navActionText: {
+    ...typeScale.body,
   },
   scroll: {
     flex: 1,

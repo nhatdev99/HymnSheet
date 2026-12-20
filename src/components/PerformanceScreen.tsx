@@ -50,7 +50,8 @@ import {
   PlaybackController,
 } from '../services/playbackController';
 import { fonts, SHEET_THEMES, STAGE_THEME_OPTIONS, StageThemeId } from '../theme';
-import { PlaybackBar } from './PlaybackBar';
+import { PlaybackSheet } from './PlaybackSheet';
+import { AppIcon, hapticLight, hapticSelect, TOUCH_MIN } from '../ui';
 import { RunningNotesHandle, RunningNotesView } from './RunningNotesView';
 import { ScoreSheet } from './ScoreSheet';
 
@@ -755,11 +756,14 @@ export function PerformanceScreen({
           >
             <Pressable
               accessibilityRole="button"
-              onPress={onClose}
+              onPress={() => {
+                hapticLight();
+                onClose();
+              }}
               style={[styles.chromeBtn, { backgroundColor: sp.chromeButtonBg }]}
             >
-              <Ionicons name="chevron-back" size={16} color={sp.chromeText} />
-              <Text style={[styles.chromeBtnText, { color: sp.chromeText }]}>Thoát</Text>
+              <AppIcon name="back" size={16} color={sp.chromeText} weight="semibold" />
+              <Text style={[styles.chromeBtnText, { color: sp.chromeText }]}>Xong</Text>
             </Pressable>
 
             <View style={styles.topCenter}>
@@ -851,7 +855,7 @@ export function PerformanceScreen({
                     style={[styles.pillBtn, { backgroundColor: sp.chromeButtonBg }]}
                   >
                     <Ionicons name="remove" size={14} color={sp.chromeText} />
-                    <Text style={[styles.pillBtnText, { color: sp.chromeText }]}>½ Tone</Text>
+                    <Text style={[styles.pillBtnText, { color: sp.chromeText }]}>½ cung</Text>
                   </Pressable>
 
                   <Pressable
@@ -888,7 +892,7 @@ export function PerformanceScreen({
                     style={[styles.pillBtn, { backgroundColor: sp.chromeButtonBg }]}
                   >
                     <Ionicons name="add" size={14} color={sp.chromeText} />
-                    <Text style={[styles.pillBtnText, { color: sp.chromeText }]}>½ Tone</Text>
+                    <Text style={[styles.pillBtnText, { color: sp.chromeText }]}>½ cung</Text>
                   </Pressable>
                 </View>
 
@@ -1331,85 +1335,63 @@ export function PerformanceScreen({
               </View>
             )}
 
-            {activeDrawer === 'audio' && (
-              <View
-                testID="performance-audio-drawer"
-                style={[
-                  styles.drawer,
-                  { backgroundColor: sp.chromeBg, borderColor: sp.chromeBorder },
-                ]}
-              >
-                <View style={styles.drawerHeader}>
-                  <Text style={[styles.drawerTitle, { color: sp.chromeText }]}>
-                    Nghe thử & Tập hát ({soundingKeyText})
-                  </Text>
-                  <Pressable onPress={() => setActiveDrawer(null)} style={styles.drawerCloseBtn}>
-                    <Text style={[styles.drawerClose, { color: sp.chromeMuted }]}>Đóng</Text>
-                    <Ionicons name="chevron-down" size={15} color={sp.chromeMuted} />
-                  </Pressable>
-                </View>
-                <PlaybackBar
-                  isPlaying={isPlaying}
-                  bpm={playbackBpm}
-                  instrument={displaySettings.playbackInstrument}
-                  arpeggio={displaySettings.playbackArpeggio}
-                  onToggleArpeggio={() =>
-                    onChangeDisplaySettings({
-                      ...displaySettings,
-                      playbackArpeggio: !displaySettings.playbackArpeggio,
-                    })
-                  }
-                  runMode={displaySettings.playbackRunMode}
-                  playMelody={displaySettings.playbackMelody}
-                  playChords={displaySettings.playbackChords}
-                  playMetronome={displaySettings.playbackMetronome}
-                  countIn={displaySettings.playbackCountIn}
-                  hasChords={hasChords}
-                  activeMeasureIndex={playingPosition?.measureIndex ?? 0}
-                  totalMeasures={currentScore.measures.length}
-                  loopRange={loopRange}
-                  stagePalette={sp}
-                  alwaysExpanded
-                  onTogglePlay={handleTogglePlayback}
-                  onPlayFromStart={handlePlayFromStart}
-                  onChangeBpm={next => setPlaybackBpm(clampPlaybackBpm(next))}
-                  onChangeInstrument={next =>
-                    onChangeDisplaySettings({ ...displaySettings, playbackInstrument: next })
-                  }
-                  onChangeRunMode={playbackRunMode =>
-                    onChangeDisplaySettings({ ...displaySettings, playbackRunMode })
-                  }
-                  onToggleMelody={() =>
-                    onChangeDisplaySettings({
-                      ...displaySettings,
-                      playbackMelody: !displaySettings.playbackMelody,
-                    })
-                  }
-                  onToggleChords={() =>
-                    onChangeDisplaySettings({
-                      ...displaySettings,
-                      playbackChords: !displaySettings.playbackChords,
-                    })
-                  }
-                  onToggleMetronome={() =>
-                    onChangeDisplaySettings({
-                      ...displaySettings,
-                      playbackMetronome: !displaySettings.playbackMetronome,
-                    })
-                  }
-                  onToggleCountIn={() =>
-                    onChangeDisplaySettings({
-                      ...displaySettings,
-                      playbackCountIn: !displaySettings.playbackCountIn,
-                    })
-                  }
-                  onChangeLoopRange={setLoopRange}
-                />
-                <Text style={[styles.helperText, { color: sp.chromeMuted }]}>
-                  Khi đang phát, chạm bất kỳ ô nhịp nào trên bản nhạc để nhảy tới phát ngay từ ô đó.
-                </Text>
-              </View>
-            )}
+            <PlaybackSheet
+              visible={activeDrawer === 'audio'}
+              onClose={() => setActiveDrawer(null)}
+              isPlaying={isPlaying}
+              bpm={playbackBpm}
+              instrument={displaySettings.playbackInstrument}
+              arpeggio={displaySettings.playbackArpeggio}
+              runMode={displaySettings.playbackRunMode}
+              playMelody={displaySettings.playbackMelody}
+              playChords={displaySettings.playbackChords}
+              playMetronome={displaySettings.playbackMetronome}
+              countIn={displaySettings.playbackCountIn}
+              hasChords={hasChords}
+              activeMeasureIndex={playingPosition?.measureIndex ?? 0}
+              totalMeasures={currentScore.measures.length}
+              loopRange={loopRange}
+              onTogglePlay={handleTogglePlayback}
+              onPlayFromStart={handlePlayFromStart}
+              onChangeBpm={next => setPlaybackBpm(clampPlaybackBpm(next))}
+              onChangeInstrument={next =>
+                onChangeDisplaySettings({ ...displaySettings, playbackInstrument: next })
+              }
+              onToggleArpeggio={() =>
+                onChangeDisplaySettings({
+                  ...displaySettings,
+                  playbackArpeggio: !displaySettings.playbackArpeggio,
+                })
+              }
+              onChangeRunMode={playbackRunMode =>
+                onChangeDisplaySettings({ ...displaySettings, playbackRunMode })
+              }
+              onToggleMelody={() =>
+                onChangeDisplaySettings({
+                  ...displaySettings,
+                  playbackMelody: !displaySettings.playbackMelody,
+                })
+              }
+              onToggleChords={() =>
+                onChangeDisplaySettings({
+                  ...displaySettings,
+                  playbackChords: !displaySettings.playbackChords,
+                })
+              }
+              onToggleMetronome={() =>
+                onChangeDisplaySettings({
+                  ...displaySettings,
+                  playbackMetronome: !displaySettings.playbackMetronome,
+                })
+              }
+              onToggleCountIn={() =>
+                onChangeDisplaySettings({
+                  ...displaySettings,
+                  playbackCountIn: !displaySettings.playbackCountIn,
+                })
+              }
+              onChangeLoopRange={setLoopRange}
+            />
 
             {/* Main Compact Bottom Dock with Ionicons */}
             <View
@@ -1789,9 +1771,9 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   chromeBtn: {
-    minHeight: 34,
-    paddingHorizontal: 9,
-    paddingVertical: 6,
+    minHeight: TOUCH_MIN,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
     borderRadius: 10,
     flexDirection: 'row',
     alignItems: 'center',
@@ -1972,9 +1954,9 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   dockBtn: {
-    minHeight: 34,
-    paddingHorizontal: 9,
-    paddingVertical: 6,
+    minHeight: TOUCH_MIN,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
     borderRadius: 10,
     flexDirection: 'row',
     alignItems: 'center',
@@ -1983,13 +1965,13 @@ const styles = StyleSheet.create({
   },
   dockBtnText: {
     fontFamily: fonts.strong,
-    fontSize: 12,
+    fontSize: 13,
   },
   speedStepBtn: {
-    minWidth: 30,
-    minHeight: 34,
-    paddingHorizontal: 7,
-    borderRadius: 9,
+    minWidth: TOUCH_MIN - 4,
+    minHeight: TOUCH_MIN,
+    paddingHorizontal: 8,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },

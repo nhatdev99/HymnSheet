@@ -1,6 +1,13 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text } from 'react-native';
-import { fonts, palette as p } from '../theme';
+import {
+  hapticSelect,
+  MAX_FONT_SCALE_CHROME,
+  radii,
+  TOUCH_MIN,
+  typeScale,
+  useAppTheme,
+} from '../ui';
 
 export type ButtonProps = {
   label: string;
@@ -23,23 +30,57 @@ export function Button({
   disabled,
   accessibilityLabel,
 }: ButtonProps) {
+  const { colors } = useAppTheme();
+
+  const bg =
+    tone === 'ghost'
+      ? 'transparent'
+      : tone === 'primary'
+        ? colors.tint
+        : tone === 'gold'
+          ? colors.warningSoft
+          : selected
+            ? colors.tintSoft
+            : danger
+              ? colors.dangerSoft
+              : colors.fillSecondary;
+
+  const borderColor =
+    tone === 'ghost'
+      ? 'transparent'
+      : tone === 'primary' || selected
+        ? colors.tint
+        : danger
+          ? colors.danger
+          : colors.separator;
+
+  const fg =
+    tone === 'primary'
+      ? colors.onTint
+      : danger
+        ? colors.danger
+        : selected || tone === 'ghost'
+          ? colors.tint
+          : colors.label;
+
   return (
     <Pressable
       disabled={disabled}
+      hitSlop={compact ? 4 : 2}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? label}
       accessibilityState={{
         ...(selected === undefined ? {} : { selected }),
         ...(disabled ? { disabled: true } : {}),
       }}
-      onPress={onPress}
+      onPress={() => {
+        hapticSelect();
+        onPress();
+      }}
       style={({ pressed }) => [
         styles.button,
         compact && styles.compact,
-        tone === 'ghost' && styles.buttonGhost,
-        selected && styles.buttonActive,
-        tone === 'gold' && styles.buttonGold,
-        tone === 'primary' && styles.buttonPrimary,
+        { backgroundColor: bg, borderColor },
         disabled && styles.disabled,
         pressed && !disabled && styles.pressed,
       ]}
@@ -48,10 +89,9 @@ export function Button({
         style={[
           styles.buttonText,
           compact && styles.compactText,
-          selected && styles.buttonTextActive,
-          tone === 'primary' && styles.buttonTextPrimary,
-          danger && styles.danger,
+          { color: fg },
         ]}
+        maxFontSizeMultiplier={MAX_FONT_SCALE_CHROME}
       >
         {label}
       </Text>
@@ -61,62 +101,32 @@ export function Button({
 
 const styles = StyleSheet.create({
   button: {
-    minHeight: 40,
-    minWidth: 40,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
+    minHeight: TOUCH_MIN,
+    minWidth: TOUCH_MIN,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 9,
-    borderWidth: 1,
-    borderColor: p.border,
-    backgroundColor: p.paper,
+    borderRadius: radii.button,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   compact: {
-    minHeight: 34,
-    minWidth: 34,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 8,
-  },
-  buttonActive: {
-    borderColor: p.accent,
-    backgroundColor: p.accentSoft,
-  },
-  buttonPrimary: {
-    borderColor: p.accent,
-    backgroundColor: p.accent,
-  },
-  buttonGold: {
-    borderColor: p.gold,
-    backgroundColor: p.gold,
-    paddingHorizontal: 16,
-  },
-  buttonGhost: {
-    borderColor: 'transparent',
-    backgroundColor: 'transparent',
+    minHeight: 38,
+    minWidth: 38,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: radii.sm,
   },
   buttonText: {
-    color: p.ink,
-    fontSize: 13,
-    fontFamily: fonts.strong,
-    lineHeight: 19,
+    ...typeScale.subheadline,
+    fontWeight: '600',
   },
   compactText: {
-    fontSize: 12,
-    lineHeight: 17,
-  },
-  buttonTextActive: {
-    color: p.accent,
-  },
-  buttonTextPrimary: {
-    color: '#ffffff',
-  },
-  danger: {
-    color: p.danger,
+    ...typeScale.footnote,
+    fontWeight: '600',
   },
   disabled: {
-    opacity: 0.45,
+    opacity: 0.4,
   },
   pressed: {
     opacity: 0.72,

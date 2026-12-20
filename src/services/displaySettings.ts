@@ -11,8 +11,10 @@ const DISPLAY_SETTINGS_KEY = 'hymnsheet:display:v1';
 
 export type MusicFontId = 'Bravura' | 'Leland' | 'Petaluma';
 export type MeasuresPerRowSetting = 'auto' | 2 | 3 | 4 | 5 | 6;
+export type AppThemeMode = 'system' | 'light' | 'dark';
 
 export type DisplaySettings = {
+  appTheme: AppThemeMode;
   measuresPerRow: MeasuresPerRowSetting;
   musicFont: MusicFontId;
   staffScale: StaffScale;
@@ -32,6 +34,7 @@ export type DisplaySettings = {
 };
 
 export const DEFAULT_DISPLAY_SETTINGS: DisplaySettings = {
+  appTheme: 'system',
   measuresPerRow: 'auto',
   musicFont: 'Bravura',
   staffScale: 'normal',
@@ -55,11 +58,11 @@ export const MEASURES_PER_ROW_OPTIONS: readonly {
   label: string;
 }[] = [
   { value: 'auto', label: 'Tự động' },
-  { value: 2, label: '2 ô' },
-  { value: 3, label: '3 ô' },
-  { value: 4, label: '4 ô' },
-  { value: 5, label: '5 ô' },
-  { value: 6, label: '6 ô' },
+  { value: 2, label: '2' },
+  { value: 3, label: '3' },
+  { value: 4, label: '4' },
+  { value: 5, label: '5' },
+  { value: 6, label: '6' },
 ];
 
 export const STAFF_SCALE_OPTIONS: readonly {
@@ -133,10 +136,16 @@ export async function loadDisplaySettings(): Promise<DisplaySettings> {
       pi === 'piano' || pi === 'organ' || pi === 'guitar'
         ? pi
         : DEFAULT_DISPLAY_SETTINGS.playbackInstrument;
+    const at = parsed.appTheme;
+    const validTheme: AppThemeMode =
+      at === 'system' || at === 'light' || at === 'dark'
+        ? at
+        : DEFAULT_DISPLAY_SETTINGS.appTheme;
     const rm = parsed.playbackRunMode;
     const validRunMode: PlaybackRunMode =
       rm === 'page' || rm === 'ribbon' ? rm : DEFAULT_DISPLAY_SETTINGS.playbackRunMode;
     return {
+      appTheme: validTheme,
       measuresPerRow: validMpr,
       musicFont: validFont,
       staffScale: validScale,

@@ -1,10 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Modal,
   Platform,
-  Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -17,8 +14,17 @@ import {
   shareScorePdf,
   shareScoreTextFile,
 } from '../services/exportService';
-import { fonts, palette as p } from '../theme';
-import { Button } from './Button';
+import {
+  AppleToggle,
+  GroupedSection,
+  ListRow,
+  SegmentedControl,
+  Sheet,
+  spacing,
+  typeScale,
+  uiFonts,
+  useAppTheme,
+} from '../ui';
 
 type Props = {
   visible: boolean;
@@ -27,10 +33,17 @@ type Props = {
   onClose: () => void;
 };
 
-const PRINT_BAR_CHOICES = [3, 4, 5, 6] as const;
-type PrintBars = (typeof PRINT_BAR_CHOICES)[number];
+const PRINT_BAR_OPTIONS = [
+  { value: 3, label: '3 ô' },
+  { value: 4, label: '4 ô' },
+  { value: 5, label: '5 ô' },
+  { value: 6, label: '6 ô' },
+] as const;
+
+type PrintBars = (typeof PRINT_BAR_OPTIONS)[number]['value'];
 
 export function ExportModal({ visible, score, displaySettings, onClose }: Props) {
+  const { colors } = useAppTheme();
   const [measuresPerSystem, setMeasuresPerSystem] = useState<PrintBars>(4);
   const [showChords, setShowChords] = useState(true);
   const [showLyrics, setShowLyrics] = useState(true);
@@ -38,7 +51,11 @@ export function ExportModal({ visible, score, displaySettings, onClose }: Props)
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
-    if (!visible || !displaySettings) return;
+    if (!visible) {
+      setFeedback(null);
+      return;
+    }
+    if (!displaySettings) return;
     if (
       displaySettings.measuresPerRow === 3 ||
       displaySettings.measuresPerRow === 4 ||
@@ -64,7 +81,10 @@ export function ExportModal({ visible, score, displaySettings, onClose }: Props)
     } catch (err) {
       setFeedback({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Không thể xuất tệp lúc này. Vui lòng thử lại.',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Không thể xuất tệp lúc này. Vui lòng thử lại.',
       });
     } finally {
       setBusyAction(null);
@@ -78,243 +98,146 @@ export function ExportModal({ visible, score, displaySettings, onClose }: Props)
   };
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose}>
-        <Pressable style={styles.card} onPress={e => e.stopPropagation()}>
-          <View style={styles.header}>
-            <Text style={styles.title}>Xuất & In bản nhạc</Text>
-            <Button label="Đóng" tone="ghost" compact onPress={onClose} />
-          </View>
+    <Sheet visible={visible} onClose={onClose} title="Xuất & In bản nhạc" doneLabel="Xong">
+      <GroupedSection>
+        <View style={styles.summaryBox}>
+          <Text numberOfLines={2} style={[styles.scoreTitle, { color: colors.label }]}>
+            {activeScore.title.trim() || 'Bản nhạc chưa đặt tên'}
+          </Text>
+          <Text style={[styles.summaryMeta, { color: colors.secondaryLabel }]}>
+            {keyLabel(activeScore.key)} · Nhịp {activeScore.meter} · {activeScore.measures.length}{' '}
+            ô nhịp · {activeScore.verseCount} lời
+          </Text>
+        </View>
+      </GroupedSection>
 
-          <ScrollView contentContainerStyle={styles.body}>
-            <View style={styles.summaryCard}>
-              <Text numberOfLines={2} style={styles.scoreTitle}>
-                {activeScore.title.trim() || 'Bản nhạc chưa đặt tên'}
-              </Text>
-              <Text style={styles.summaryMeta}>
-                {keyLabel(activeScore.key)} · Nhịp {activeScore.meter} · {activeScore.measures.length} ô nhịp ·{' '}
-                {activeScore.verseCount} lời
-              </Text>
-              {(activeScore.composer || activeScore.tempo) && (
-                <Text style={styles.summarySub}>
-                  {[activeScore.composer, activeScore.tempo].filter(Boolean).join(' · ')}
-                </Text>
-              )}
-            </View>
+      <GroupedSection title="Bố cục trang in">
+        <View
+          style={[
+            styles.segmentPad,
+            { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.separator },
+          ]}
+        >
+          <Text style={[styles.subLabel, { color: colors.secondaryLabel }]}>
+            Số ô nhịp mỗi dòng
+          </Text>
+          <SegmentedControl
+            options={PRINT_BAR_OPTIONS}
+            value={measuresPerSystem}
+            onChange={setMeasuresPerSystem}
+          />
+        </View>
+        <ListRow
+          title="Hiện hợp âm"
+          trailing={<AppleToggle value={showChords} onValueChange={setShowChords} />}
+        />
+        <ListRow
+          title="Hiện lời bài hát"
+          isLast
+          trailing={<AppleToggle value={showLyrics} onValueChange={setShowLyrics} />}
+        />
+      </GroupedSection>
 
-            <View style={styles.section}>
-              <Text style={styles.label}>Bố cục trang in A4 (.pdf)</Text>
-              <View style={styles.row}>
-                {PRINT_BAR_CHOICES.map(count => (
-                  <Button
-                    key={count}
-                    label={`${count} ô / dòng`}
-                    compact
-                    selected={measuresPerSystem === count}
-                    onPress={() => setMeasuresPerSystem(count)}
-                  />
-                ))}
-              </View>
-              <View style={styles.row}>
-                <Button
-                  label={showChords ? '✓ Hiện hợp âm' : 'Ẩn hợp âm'}
-                  compact
-                  selected={showChords}
-                  onPress={() => setShowChords(v => !v)}
-                />
-                <Button
-                  label={showLyrics ? '✓ Hiện lời bài hát' : 'Ẩn lời bài hát'}
-                  compact
-                  selected={showLyrics}
-                  onPress={() => setShowLyrics(v => !v)}
-                />
-              </View>
-            </View>
+      <GroupedSection title="Định dạng xuất">
+        <ListRow
+          title="Xuất bản in (.pdf)"
+          subtitle="Bố cục sắc nét, sẵn sàng chia sẻ hoặc in"
+          icon="page"
+          chevron
+          trailing={busyAction === 'pdf' ? <ActivityIndicator color={colors.tint} /> : null}
+          onPress={() =>
+            runAction(
+              'pdf',
+              () => shareScorePdf(activeScore, printOpts),
+              'Đã tạo tệp PDF thành công.',
+            )
+          }
+        />
+        <ListRow
+          title={Platform.OS === 'web' ? 'Mở hộp thoại in' : 'In trực tiếp'}
+          subtitle="Gửi bản nhạc thẳng tới máy in"
+          icon="share"
+          chevron
+          trailing={busyAction === 'print' ? <ActivityIndicator color={colors.tint} /> : null}
+          onPress={() =>
+            runAction(
+              'print',
+              () => printScoreDirect(activeScore, printOpts),
+              'Đã gửi lệnh in bản nhạc.',
+            )
+          }
+        />
+        <ListRow
+          title="Tệp nhạc chuẩn (.xml)"
+          subtitle="Mở được trên MuseScore, Finale, Sibelius"
+          icon="musicNotes"
+          chevron
+          trailing={busyAction === 'xml' ? <ActivityIndicator color={colors.tint} /> : null}
+          onPress={() =>
+            runAction(
+              'xml',
+              () => shareScoreTextFile(activeScore, 'xml'),
+              'Đã xuất tệp nhạc (.xml).',
+            )
+          }
+        />
+        <ListRow
+          title="Tệp sao lưu (.json)"
+          subtitle="Lưu giữ đầy đủ dữ liệu để khôi phục lại trên HymnSheet"
+          icon="folder"
+          chevron
+          isLast
+          trailing={busyAction === 'json' ? <ActivityIndicator color={colors.tint} /> : null}
+          onPress={() =>
+            runAction(
+              'json',
+              () => shareScoreTextFile(activeScore, 'json'),
+              'Đã xuất tệp sao lưu (.json).',
+            )
+          }
+        />
+      </GroupedSection>
 
-            <View style={styles.divider} />
-
-            <View style={styles.actionList}>
-              <Button
-                label={
-                  busyAction === 'pdf'
-                    ? 'Đang tạo tệp .pdf…'
-                    : Platform.OS === 'web'
-                      ? 'Mở bản in / Lưu tệp .pdf (A4)'
-                      : 'Xuất & Chia sẻ tệp .pdf (A4)'
-                }
-                tone="primary"
-                disabled={busyAction !== null}
-                onPress={() =>
-                  runAction(
-                    'pdf',
-                    () => shareScorePdf(activeScore, printOpts),
-                    Platform.OS === 'web'
-                      ? 'Đã mở cửa sổ in A4 — chọn “Lưu thành PDF” để tải tệp .pdf.'
-                      : 'Đã tạo bản nhạc .pdf khổ A4.',
-                  )
-                }
-              />
-
-              {Platform.OS !== 'web' && (
-                <Button
-                  label={busyAction === 'print' ? 'Đang mở hộp thoại in…' : 'In bản nhạc trực tiếp'}
-                  disabled={busyAction !== null}
-                  onPress={() =>
-                    runAction('print', () => printScoreDirect(activeScore, printOpts), 'Đã gửi bản nhạc tới máy in.')
-                  }
-                />
-              )}
-
-              <Button
-                label={busyAction === 'xml' ? 'Đang tạo tệp .xml…' : 'Xuất tệp nhạc (.xml)'}
-                disabled={busyAction !== null}
-                onPress={() =>
-                  runAction(
-                    'xml',
-                    () => shareScoreTextFile(activeScore, 'xml'),
-                    'Đã xuất tệp nhạc .xml dùng được với phần mềm soạn nhạc khác.',
-                  )
-                }
-              />
-
-              <Button
-                label={busyAction === 'json' ? 'Đang tạo tệp .json…' : 'Xuất tệp sao lưu (.json)'}
-                tone="gold"
-                disabled={busyAction !== null}
-                onPress={() =>
-                  runAction(
-                    'json',
-                    () => shareScoreTextFile(activeScore, 'json'),
-                    'Đã xuất tệp sao lưu .json để lưu trữ hoặc chia sẻ.',
-                  )
-                }
-              />
-            </View>
-
-            {busyAction && (
-              <View style={styles.busyRow}>
-                <ActivityIndicator size="small" color={p.accent} />
-                <Text style={styles.busyText}>Đang chuẩn bị bản nhạc…</Text>
-              </View>
-            )}
-
-            {feedback && (
-              <View style={[styles.feedbackBox, feedback.kind === 'error' && styles.feedbackError]}>
-                <Text style={[styles.feedbackText, feedback.kind === 'error' && styles.feedbackTextError]}>
-                  {feedback.text}
-                </Text>
-              </View>
-            )}
-          </ScrollView>
-        </Pressable>
-      </Pressable>
-    </Modal>
+      {feedback ? (
+        <Text
+          style={[
+            styles.feedback,
+            { color: feedback.kind === 'error' ? colors.danger : colors.tint },
+          ]}
+        >
+          {feedback.text}
+        </Text>
+      ) : null}
+    </Sheet>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(18, 56, 48, 0.48)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 16,
-  },
-  card: {
-    width: '100%',
-    maxWidth: 480,
-    maxHeight: '88%',
-    backgroundColor: p.paper,
-    borderRadius: 20,
-    padding: 18,
-    gap: 12,
-    borderWidth: 1,
-    borderColor: p.border,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  title: {
-    color: p.ink,
-    fontFamily: fonts.display,
-    fontSize: 22,
-  },
-  body: {
-    gap: 12,
-    paddingBottom: 4,
-  },
-  summaryCard: {
-    backgroundColor: p.input,
-    borderRadius: 12,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: p.border,
+  summaryBox: {
+    padding: spacing.lg,
     gap: 4,
   },
   scoreTitle: {
-    color: p.ink,
-    fontFamily: fonts.strong,
-    fontSize: 15,
+    fontFamily: uiFonts.songTitle,
+    fontSize: 19,
+    lineHeight: 24,
   },
   summaryMeta: {
-    color: p.accent,
-    fontFamily: fonts.strong,
-    fontSize: 12,
+    ...typeScale.footnote,
   },
-  summarySub: {
-    color: p.muted,
-    fontFamily: fonts.body,
-    fontSize: 12,
+  segmentPad: {
+    padding: spacing.md,
+    gap: spacing.sm,
   },
-  section: {
-    gap: 8,
+  subLabel: {
+    ...typeScale.footnote,
+    fontWeight: '500',
+    paddingHorizontal: spacing.xs,
   },
-  label: {
-    color: p.muted,
-    fontFamily: fonts.strong,
-    fontSize: 12,
-  },
-  row: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  divider: {
-    height: 1,
-    backgroundColor: p.border,
-  },
-  actionList: {
-    gap: 8,
-  },
-  busyRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingVertical: 4,
-  },
-  busyText: {
-    color: p.muted,
-    fontFamily: fonts.body,
-    fontSize: 12,
-  },
-  feedbackBox: {
-    backgroundColor: p.accentSoft,
-    borderRadius: 10,
-    padding: 10,
-  },
-  feedbackError: {
-    backgroundColor: '#fcebec',
-  },
-  feedbackText: {
-    color: p.accent,
-    fontFamily: fonts.strong,
-    fontSize: 12,
-    lineHeight: 18,
-  },
-  feedbackTextError: {
-    color: p.danger,
+  feedback: {
+    ...typeScale.footnote,
+    fontWeight: '600',
+    textAlign: 'center',
+    paddingHorizontal: spacing.md,
   },
 });
