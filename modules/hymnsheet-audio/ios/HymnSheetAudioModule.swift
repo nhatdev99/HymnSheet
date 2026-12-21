@@ -316,11 +316,151 @@ private final class HymnSheetAudioEngine: @unchecked Sendable {
   }
 }
 
+private final class HymnSheetTunerEngine {
+  private var inputEngine: AVAudioEngine?
+  private let lock = NSLock()
+  private var latestFreqHz: Double = 0
+  private var latestTimestamp: TimeInterval = 0
+  private var running = false
+
+  func start() -> Bool {
+    lock.lock()
+    if running {
+      lock.unlock()
+      return true
+    }
+    lock.unlock()
+
+    let session = AVAudioSession.sharedInstance()
+    do {
+      try session.setCategory(
+        .playAndRecord,
+        mode: .measurement,
+        options: [.defaultToSpeaker, .mixWithOthers]
+      )
+      try session.setActive(true)
+    } catch {
+      return false
+    }
+
+    let engine = AVAudioEngine()
+    let inputNode = engine.inputNode
+    let format = inputNode.outputFormat(forBus: 0)
+    guard format.sampleRate > 0, format.channelCount > 0 else { return false }
+
+    inputNode.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
+      guard let self, let channelData = buffer.floatChannelData?[0] else { return }
+      let frameCount = Int(buffer.frameLength)
+      let freq = self.detectPitch(samples: channelData, count: frameCount, sampleRate: format.sampleRate)
+      self.lock.lock()
+      if freq > 0 {
+        self.latestFreqHz = freq
+        self.latestTimestamp = Date().timeIntervalSince1970
+      } else if Date().timeIntervalSince1970 - self.latestTimestamp > 0.6 {
+        self.latestFreqHz = 0
+      }
+      self.lock.unlock()
+    }
+
+    do {
+      try engine.start()
+      lock.lock()
+      self.inputEngine = engine
+      self.running = true
+      self.latestFreqHz = 0
+      lock.unlock()
+      return true
+    } catch {
+      inputNode.removeTap(onBus: 0)
+      return false
+    }
+  }
+
+  func stop() {
+    lock.lock()
+    let eng = self.inputEngine
+    self.inputEngine = nil
+    self.running = false
+    self.latestFreqHz = 0
+    lock.unlock()
+    if let eng {
+      eng.inputNode.removeTap(onBus: 0)
+      eng.stop()
+    }
+  }
+
+  func getFrequency() -> Double {
+    lock.lock()
+    let age = Date().timeIntervalSince1970 - latestTimestamp
+    let freq = age <= 0.75 ? latestFreqHz : 0
+    lock.unlock()
+    return freq
+  }
+
+  private func detectPitch(samples: UnsafePointer<Float>, count: Int, sampleRate: Double) -> Double {
+    guard count >= 512 else { return 0 }
+    var rms: Double = 0
+    for i in 0..<count {
+      let v = Double(samples[i])
+      rms += v * v
+    }
+    rms = sqrt(rms / Double(count))
+    if rms < 0.012 { return 0 }
+
+    let minLag = max(16, Int(sampleRate / 900.0))
+    let maxLag = min(count / 2, Int(ceil(sampleRate / 65.0)))
+    if maxLag <= minLag { return 0 }
+
+    var bestLag = -1
+    var bestCorr: Double = 0
+    var corrs = [Double](repeating: 0, count: maxLag + 1)
+
+    for lag in minLag...maxLag {
+      var sum: Double = 0
+      var normA: Double = 0
+      var normB: Double = 0
+      let limit = count - lag
+      var i = 0
+      while i < limit {
+        let a = Double(samples[i])
+        let b = Double(samples[i + lag])
+        sum += a * b
+        normA += a * a
+        normB += b * b
+        i += 2 // stride 2 for low CPU overhead on real-time audio thread
+      }
+      let denom = sqrt(normA * normB)
+      let c = denom > 1e-8 ? sum / denom : 0
+      corrs[lag] = c
+      if c > bestCorr {
+        bestCorr = c
+        bestLag = lag
+      }
+    }
+
+    guard bestLag >= 0, bestCorr >= 0.72 else { return 0 }
+
+    var refinedLag = Double(bestLag)
+    if bestLag > minLag && bestLag < maxLag {
+      let y0 = corrs[bestLag - 1]
+      let y1 = corrs[bestLag]
+      let y2 = corrs[bestLag + 1]
+      let denom = 2.0 * (2.0 * y1 - y0 - y2)
+      if abs(denom) > 1e-6 {
+        refinedLag = Double(bestLag) + (y2 - y0) / denom
+      }
+    }
+    return sampleRate / refinedLag
+  }
+}
+
 public class HymnSheetAudioModule: Module {
   private let audioEngine = HymnSheetAudioEngine()
+  private let tunerEngine = HymnSheetTunerEngine()
 
   public func definition() -> ModuleDefinition {
     let engine = self.audioEngine
+    let tuner = self.tunerEngine
 
     Name("HymnSheetAudio")
 
@@ -356,6 +496,18 @@ public class HymnSheetAudioModule: Module {
 
     Function("stopAll") {
       engine.stopAll()
+    }
+
+    Function("startTuner") { () -> Bool in
+      return tuner.start()
+    }
+
+    Function("stopTuner") {
+      tuner.stop()
+    }
+
+    Function("getTunerFrequency") { () -> Double in
+      return tuner.getFrequency()
     }
   }
 }

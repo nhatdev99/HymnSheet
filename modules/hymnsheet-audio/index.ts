@@ -22,6 +22,9 @@ type HymnSheetAudioNativeInterface = {
   ): void;
   playClick(accented: boolean, delayMs?: number): void;
   stopAll(): void;
+  startTuner?(): boolean;
+  stopTuner?(): void;
+  getTunerFrequency?(): number;
 };
 
 const NativeModule = requireOptionalNativeModule<HymnSheetAudioNativeInterface>('HymnSheetAudio');
@@ -62,4 +65,16 @@ export function playNativeClick(accented: boolean, delayMs = 0): void {
 
 export function stopNativeAudio(): void {
   NativeModule?.stopAll();
+}
+
+export function startNativeTuner(): boolean {
+  return Boolean(NativeModule?.startTuner?.());
+}
+
+export function stopNativeTuner(): void {
+  NativeModule?.stopTuner?.();
+}
+
+export function getNativeTunerFrequency(): number {
+  return NativeModule?.getTunerFrequency?.() ?? 0;
 }

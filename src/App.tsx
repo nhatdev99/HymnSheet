@@ -31,11 +31,16 @@ import { ExportModal } from './components/ExportModal';
 import { OnboardingModal } from './components/OnboardingModal';
 import { PerformanceScreen } from './components/PerformanceScreen';
 import { ScanScreen } from './components/ScanScreen';
+import { CircleOfFifthsScreen } from './screens/CircleOfFifthsScreen';
 import { EditorScreen } from './screens/EditorScreen';
 import { LibraryScreen } from './screens/LibraryScreen';
+import { MetronomeScreen } from './screens/MetronomeScreen';
 import { PracticeScreen } from './screens/PracticeScreen';
 import { SetlistsScreen } from './screens/SetlistsScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
+import { SightReadingScreen } from './screens/SightReadingScreen';
+import { ToolRouteName, ToolsHubScreen } from './screens/ToolsHubScreen';
+import { TunerScreen } from './screens/TunerScreen';
 import { resolveSetlistScores } from './services/performanceStorage';
 import { AppStateProvider, useAppState } from './state/AppStateContext';
 import {
@@ -51,12 +56,17 @@ const ONBOARDING_KEY = 'hymnsheet:onboarding:v1';
 type RootStackParamList = {
   MainTabs: undefined;
   Editor: { scoreId: string };
+  EarTraining: undefined;
+  SightReading: undefined;
+  Metronome: undefined;
+  Tuner: undefined;
+  CircleOfFifths: undefined;
 };
 
 type MainTabParamList = {
   Library: undefined;
   Setlists: undefined;
-  Practice: undefined;
+  Tools: undefined;
   Settings: undefined;
 };
 
@@ -72,21 +82,47 @@ function LibraryTabWrapper() {
   );
 }
 
-function EditorRouteWrapper() {
+function ToolsTabWrapper() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const route = useRoute<RouteProp<RootStackParamList, 'Editor'>>();
   return (
-    <EditorScreen
-      scoreId={route.params.scoreId}
-      onGoBack={() => {
-        if (navigation.canGoBack()) {
-          navigation.goBack();
-        } else {
-          navigation.navigate('MainTabs');
-        }
-      }}
+    <ToolsHubScreen
+      onOpenTool={(route: ToolRouteName) => navigation.navigate(route)}
     />
   );
+}
+
+function useGoBackToTabs() {
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  return () => {
+    if (navigation.canGoBack()) navigation.goBack();
+    else navigation.navigate('MainTabs');
+  };
+}
+
+function EditorRouteWrapper() {
+  const route = useRoute<RouteProp<RootStackParamList, 'Editor'>>();
+  const goBack = useGoBackToTabs();
+  return <EditorScreen scoreId={route.params.scoreId} onGoBack={goBack} />;
+}
+
+function EarTrainingRouteWrapper() {
+  return <PracticeScreen onGoBack={useGoBackToTabs()} />;
+}
+
+function SightReadingRouteWrapper() {
+  return <SightReadingScreen onGoBack={useGoBackToTabs()} />;
+}
+
+function MetronomeRouteWrapper() {
+  return <MetronomeScreen onGoBack={useGoBackToTabs()} />;
+}
+
+function TunerRouteWrapper() {
+  return <TunerScreen onGoBack={useGoBackToTabs()} />;
+}
+
+function CircleOfFifthsRouteWrapper() {
+  return <CircleOfFifthsScreen onGoBack={useGoBackToTabs()} />;
 }
 
 function MainTabsNavigator({ onReplayOnboarding }: { onReplayOnboarding: () => void }) {
@@ -138,12 +174,12 @@ function MainTabsNavigator({ onReplayOnboarding }: { onReplayOnboarding: () => v
         }}
       />
       <Tab.Screen
-        name="Practice"
-        component={PracticeScreen}
+        name="Tools"
+        component={ToolsTabWrapper}
         options={{
-          title: 'Luyện tập',
+          title: 'Công cụ',
           tabBarIcon: ({ color, size }) => (
-            <AppIcon name="ear" size={size} color={color} />
+            <AppIcon name="tune" size={size} color={color} />
           ),
         }}
       />
@@ -274,6 +310,11 @@ function AppShell() {
             {() => <MainTabsNavigator onReplayOnboarding={() => setOnboardingOpen(true)} />}
           </Stack.Screen>
           <Stack.Screen name="Editor" component={EditorRouteWrapper} />
+          <Stack.Screen name="EarTraining" component={EarTrainingRouteWrapper} />
+          <Stack.Screen name="SightReading" component={SightReadingRouteWrapper} />
+          <Stack.Screen name="Metronome" component={MetronomeRouteWrapper} />
+          <Stack.Screen name="Tuner" component={TunerRouteWrapper} />
+          <Stack.Screen name="CircleOfFifths" component={CircleOfFifthsRouteWrapper} />
         </Stack.Navigator>
       </NavigationContainer>
 

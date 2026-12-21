@@ -68,7 +68,7 @@ const DIFF_OPTIONS: readonly { value: EarDifficulty; label: string }[] = [
   { value: 'advanced', label: '12 nốt' },
 ];
 
-export function PracticeScreen() {
+export function PracticeScreen({ onGoBack }: { onGoBack?: () => void }) {
   const { colors } = useAppTheme();
   const insets = useSafeAreaInsets();
 
@@ -153,31 +153,70 @@ export function PracticeScreen() {
 
   return (
     <View style={[styles.root, { backgroundColor: colors.groupedBg }]}>
+      {onGoBack ? (
+        <View
+          style={[
+            styles.navBar,
+            {
+              paddingTop: Platform.OS === 'ios' ? insets.top : spacing.xs,
+              backgroundColor: colors.chromeBg,
+              borderBottomColor: colors.separator,
+            },
+          ]}
+        >
+          <Pressable
+            onPress={() => {
+              hapticLight();
+              onGoBack();
+            }}
+            hitSlop={8}
+            style={styles.backBtn}
+            accessibilityRole="button"
+          >
+            <AppIcon name="back" size={20} color={colors.tint} weight="semibold" />
+            <Text style={[styles.backText, { color: colors.tint }]}>Công cụ</Text>
+          </Pressable>
+          <Text style={[styles.navTitle, { color: colors.label }]} numberOfLines={1}>
+            Luyện tai nghe
+          </Text>
+          <View style={styles.navRight}>
+            <AppIcon name="flame" size={16} color={colors.tint} />
+            <Text style={[styles.comboText, { color: colors.tint }]}>{combo}</Text>
+          </View>
+        </View>
+      ) : null}
+
       <ScrollView
         contentContainerStyle={[
           styles.scrollContent,
           {
-            paddingTop: Platform.OS === 'ios' ? insets.top + spacing.sm : spacing.lg,
+            paddingTop: onGoBack
+              ? spacing.lg
+              : Platform.OS === 'ios'
+                ? insets.top + spacing.sm
+                : spacing.lg,
             paddingBottom: spacing.xxxl + 56,
           },
         ]}
         showsVerticalScrollIndicator={false}
       >
-        {/* Header */}
-        <View style={styles.headerRow}>
-          <View>
-            <Text style={[styles.largeTitle, { color: colors.label }]} accessibilityRole="header">
-              Luyện tập
-            </Text>
-            <Text style={[styles.headerSub, { color: colors.secondaryLabel }]}>
-              Luyện tai nghe nhạc mỗi ngày
-            </Text>
+        {/* Header (only when standalone tab) */}
+        {!onGoBack ? (
+          <View style={styles.headerRow}>
+            <View>
+              <Text style={[styles.largeTitle, { color: colors.label }]} accessibilityRole="header">
+                Luyện tập
+              </Text>
+              <Text style={[styles.headerSub, { color: colors.secondaryLabel }]}>
+                Luyện tai nghe nhạc mỗi ngày
+              </Text>
+            </View>
+            <View style={[styles.comboBadge, { backgroundColor: colors.tintSoft }]}>
+              <AppIcon name="flame" size={16} color={colors.tint} />
+              <Text style={[styles.comboText, { color: colors.tint }]}>{combo}</Text>
+            </View>
           </View>
-          <View style={[styles.comboBadge, { backgroundColor: colors.tintSoft }]}>
-            <AppIcon name="flame" size={16} color={colors.tint} />
-            <Text style={[styles.comboText, { color: colors.tint }]}>{combo}</Text>
-          </View>
-        </View>
+        ) : null}
 
         {/* Stats Strip */}
         <View style={[styles.statsCard, { backgroundColor: colors.surface }]}>
@@ -349,6 +388,37 @@ export function PracticeScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
+  navBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 52,
+    paddingHorizontal: spacing.sm,
+    paddingBottom: spacing.xs,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  backBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: TOUCH_MIN,
+    minWidth: 84,
+    gap: 2,
+  },
+  backText: {
+    ...typeScale.body,
+  },
+  navTitle: {
+    ...typeScale.headline,
+    flex: 1,
+    textAlign: 'center',
+  },
+  navRight: {
+    minWidth: 84,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    paddingRight: spacing.sm,
+    gap: 4,
+  },
   scrollContent: {
     paddingHorizontal: spacing.lg,
     gap: spacing.lg,

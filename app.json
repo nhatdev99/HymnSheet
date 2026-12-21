@@ -17,7 +17,8 @@
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSCameraUsageDescription": "HymnSheet cần quyền máy ảnh để chụp ảnh bản nhạc và chuyển thành bản nhạc chỉnh sửa được.",
-        "NSPhotoLibraryUsageDescription": "HymnSheet cần quyền thư viện ảnh để chọn ảnh bản nhạc cần quét."
+        "NSPhotoLibraryUsageDescription": "HymnSheet cần quyền thư viện ảnh để chọn ảnh bản nhạc cần quét.",
+        "NSMicrophoneUsageDescription": "HymnSheet cần quyền micro để lắng nghe tiếng dây đàn Guitar và hỗ trợ lên dây chuẩn."
       },
       "privacyManifests": {
         "NSPrivacyTracking": false,
